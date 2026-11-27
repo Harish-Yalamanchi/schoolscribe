@@ -1,0 +1,164 @@
+// SummaryAI UI <-> Rust contract. The ONLY file that calls invoke/listen.
+// Rust side: src-tauri/src/commands.rs (command names are snake_case; args camelCase).
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export interface DeviceInfo {
+  name: string;
+  isSystemDefault: boolean;
+  isVirtual: boolean;
+  isRecommended: boolean;
+}
+
+export interface ModelStatus {
+  installed: boolean;
+  modelsDir: string;
+  downloadBytes: number;
+}
+
+export interface DownloadProgress {
+  stage: "speech" | "vad" | "extracting" | string;
+  downloaded: number;
+  total: number;
+}
+
+export interface Meeting {
+  id: string;
+  title: string;
+  startedAt: string;
+  endedAt: string | null;
+  durationMs: number | null;
+  audioPath: string;
+  status: "recording" | "done" | "interrupted";
+  template: string | null;
+}
+
+export interface SegmentRow {
+  id: number;
+  startMs: number;
+  endMs: number;
+  text: string;
+  speaker: string | null;
+}
+
+export interface RecordingState {
+  state: "idle" | "starting" | "recording" | "paused" | "stopping";
+  meeting: Meeting | null;
+  elapsedMs: number;
+  micName: string | null;
+}
+
+export interface LiveSegment {
+  meetingId: string;
+  startMs: number;
+  endMs: number;
+  text: string;
+  speaker: string | null;
+}
+
+export interface Levels {
+  mic: number; // 0..1
+  system: number; // 0..1
+}
+
+export interface RecordingWarning {
+  kind: "mic-silent" | "low-disk" | "transcriber-error" | "audio" | "transcription-behind";
+  message: string;
+}
+
+export interface SummaryStatus {
+  installed: boolean;
+  modelPath: string;
+  running: boolean;
+  downloading: boolean;
+  downloadBytes: number;
+}
+
+export interface SummaryProgress {
+  stage: "loading" | "reading" | "writing" | string;
+  done: number;
+  total: number;
+}
+
+export interface Settings {
+  deleteAudioAfterDays: number;
+  deleteMeetingsAfterDays: number;
+  consentReminder: boolean;
+  consentText: string;
+  autoSummary: boolean;
+  textSize: number;
+  keepAwake: boolean;
+}
+
+export interface ModelInfo {
+  id: "speech" | "summary" | "speaker" | string;
+  name: string;
+  purpose: string;
+  licence: string;
+  source: string;
+  sizeBytes: number;
+  installed: boolean;
+  location: string;
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export const api = {
+  listTemplates: () => invoke<Template[]>("list_templates"),
+  setMeetingTemplate: (id: string, template: string) => invoke<void>("set_meeting_template", { id, template }),
+  modelsOverview: () => invoke<ModelInfo[]>("models_overview"),
+  removeModel: (id: string) => invoke<void>("remove_model", { id }),
+  downloadSpeakerModel: () => invoke<void>("download_speaker_model"),
+  getSettings: () => invoke<Settings>("get_settings"),
+  saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+  listMicrophones: () => invoke<DeviceInfo[]>("list_microphones"),
+  modelStatus: () => invoke<ModelStatus>("model_status"),
+  downloadModels: () => invoke<void>("download_models"),
+
+  startRecording: (args: { title: string; micName: string | null; captureSystem: boolean; template: string | null }) =>
+    invoke<Meeting>("start_recording", args),
+  pauseRecording: () => invoke<void>("pause_recording"),
+  resumeRecording: () => invoke<void>("resume_recording"),
+  stopRecording: () => invoke<Meeting>("stop_recording"),
+  recordingState: () => invoke<RecordingState>("recording_state"),
+
+  listMeetings: () => invoke<Meeting[]>("list_meetings"),
+  getMeeting: (id: string) =>
+    invoke<{ meeting: Meeting; segments: SegmentRow[]; summary: string | null }>("get_meeting", { id }),
+  summaryStatus: () => invoke<SummaryStatus>("summary_status"),
+  /** Writes (or rewrites) the meeting's summary; resolves with the Markdown. Minutes for long meetings. */
+  summarizeMeeting: (id: string) => invoke<string>("summarize_meeting", { id }),
+  cancelSummary: () => invoke<void>("cancel_summary"),
+  downloadSummaryModel: () => invoke<void>("download_summary_model"),
+  cancelSummaryModelDownload: () => invoke<void>("cancel_summary_model_download"),
+  identifySpeakers: (id: string) => invoke<SegmentRow[]>("identify_speakers", { id }),
+  renameSpeaker: (id: string, old: string, next: string) => invoke<void>("rename_speaker", { id, old, new: next }),
+  renameMeeting: (id: string, title: string) => invoke<void>("rename_meeting", { id, title }),
+  deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
+  /** Writes the export to `path` (chosen with the dialog plugin's save()). */
+  exportMeeting: (id: string, format: "txt" | "md", path: string) =>
+    invoke<void>("export_meeting", { id, format, path }),
+  /** Returns the transcript as text (for "Copy"). */
+  meetingText: (id: string) => invoke<string>("meeting_text", { id }),
+  openRecordingsFolder: () => invoke<void>("open_recordings_folder"),
+};
+
+export const events = {
+  onSegment: (cb: (s: LiveSegment) => void): Promise<UnlistenFn> =>
+    listen<LiveSegment>("segment", (e) => cb(e.payload)),
+  onLevels: (cb: (l: Levels) => void): Promise<UnlistenFn> => listen<Levels>("levels", (e) => cb(e.payload)),
+  onRecordingState: (cb: (s: RecordingState) => void): Promise<UnlistenFn> =>
+    listen<RecordingState>("recording-state", (e) => cb(e.payload)),
+  onWarning: (cb: (w: RecordingWarning) => void): Promise<UnlistenFn> =>
+    listen<RecordingWarning>("recording-warning", (e) => cb(e.payload)),
+  onSummaryModelProgress: (cb: (p: DownloadProgress) => void): Promise<UnlistenFn> =>
+    listen<DownloadProgress>("summary-model-progress", (e) => cb(e.payload)),
+  onSummaryProgress: (cb: (p: SummaryProgress) => void): Promise<UnlistenFn> =>
+    listen<SummaryProgress>("summary-progress", (e) => cb(e.payload)),
+  onDownloadProgress: (cb: (p: DownloadProgress) => void): Promise<UnlistenFn> =>
+    listen<DownloadProgress>("model-download-progress", (e) => cb(e.payload)),
+};

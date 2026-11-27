@@ -1,0 +1,16 @@
+[package]
+name = "sa-store"
+version = "0.1.0"
+edition = "2024"
+description = "SummaryAI storage: SQLite meetings + transcript segments, text/markdown export"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+rusqlite = { version = "0.43", features = ["bundled"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+chrono = { version = "0.4.45", features = ["serde"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

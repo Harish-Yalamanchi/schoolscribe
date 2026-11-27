@@ -1,0 +1,279 @@
+//! One recording session: audio capture → live transcriber → database → UI events.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use anyhow::Context;
+use sa_audio::{AudioChunk, Capture, CaptureConfig};
+use sa_store::{Meeting, Store};
+use sa_stt::LiveTranscriber;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+
+use crate::guard::{self, KeepAwake, MicSilenceWatch};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSegment {
+    pub meeting_id: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    pub speaker: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Levels {
+    pub mic: f32,
+    pub system: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Warning {
+    pub kind: &'static str,
+    pub message: String,
+}
+
+pub fn warn(app: &AppHandle, kind: &'static str, message: impl Into<String>) {
+    let message = message.into();
+    log::warn!("{kind}: {message}");
+    let _ = app.emit("recording-warning", Warning { kind, message });
+}
+
+pub struct Session {
+    pub meeting: Meeting,
+    capture: Capture,
+    worker: JoinHandle<()>,
+    started: Instant,
+    paused_total: Duration,
+    paused_at: Option<Instant>,
+}
+
+impl Session {
+    /// Loads the transcriber, creates the meeting row and starts capturing. Blocking (seconds).
+    pub fn start(
+        app: AppHandle,
+        store: Arc<Store>,
+        transcriber: LiveTranscriber,
+        recordings_dir: &Path,
+        title: &str,
+        mic_name: Option<String>,
+        capture_system: bool,
+        keep_awake: bool,
+    ) -> anyhow::Result<Session> {
+        if let Some(free) = guard::free_bytes(recordings_dir) {
+            if free < guard::MIN_FREE_TO_START {
+                anyhow::bail!(
+                    "Not enough disk space to record safely ({} MB free, at least 500 MB needed).",
+                    free / 1024 / 1024
+                );
+            }
+        }
+        std::fs::create_dir_all(recordings_dir)
+            .with_context(|| format!("Could not create the recordings folder {}", recordings_dir.display()))?;
+
+        let wav_path = recordings_dir.join(wav_file_name(title));
+        let meeting = store.create_meeting(title, &wav_path.to_string_lossy())?;
+
+        let (tx, rx) = crossbeam_channel::bounded::<AudioChunk>(600); // ~60 s of slack
+        let capture = match Capture::start(
+            CaptureConfig { mic_name, capture_system, wav_path: wav_path.clone() },
+            tx,
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = store.delete_meeting(&meeting.id);
+                return Err(e.context("Could not start the microphone"));
+            }
+        };
+
+        let worker = {
+            let meeting_id = meeting.id.clone();
+            let recordings_dir: PathBuf = recordings_dir.to_path_buf();
+            let problems = capture.problem_feed();
+            std::thread::Builder::new()
+                .name("summaryai-session".into())
+                .spawn(move || run_worker(app, store, transcriber, rx, problems, meeting_id, recordings_dir, keep_awake))
+                .context("Could not start the transcription thread")?
+        };
+
+        Ok(Session { meeting, capture, worker, started: Instant::now(), paused_total: Duration::ZERO, paused_at: None })
+    }
+
+    pub fn mic_name(&self) -> String {
+        self.capture.mic_name()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused_at.is_some()
+    }
+
+    pub fn pause(&mut self) {
+        if self.paused_at.is_none() {
+            self.capture.pause();
+            self.paused_at = Some(Instant::now());
+        }
+    }
+
+    pub fn resume(&mut self) {
+        if let Some(at) = self.paused_at.take() {
+            self.paused_total += at.elapsed();
+            self.capture.resume();
+        }
+    }
+
+    /// Recorded time, excluding pauses.
+    pub fn elapsed(&self) -> Duration {
+        let paused_now = self.paused_at.map(|t| t.elapsed()).unwrap_or_default();
+        self.started.elapsed().saturating_sub(self.paused_total + paused_now)
+    }
+
+    /// Stops capture, waits for the last segments to be transcribed and saved. Blocking.
+    /// A recording whose audio file had problems is kept (with its transcript) but marked
+    /// "interrupted" and the user is told — it is never reported as a normal, complete meeting.
+    pub fn stop(self, app: &AppHandle, store: &Store) -> anyhow::Result<Meeting> {
+        let duration_ms = self.elapsed().as_millis() as u64;
+        let id = self.meeting.id.clone();
+        let capture_result = self.capture.stop(); // drops the sender → worker drains and exits
+        let worker_ok = self.worker.join().is_ok();
+        if !worker_ok {
+            log::error!("session worker panicked");
+        }
+        let meeting = store.finish_meeting(&id, duration_ms)?;
+        match capture_result {
+            Ok(_) if worker_ok => Ok(meeting),
+            Ok(_) => {
+                warn(app, "transcriber-error", "Live transcription crashed near the end; the audio recording is complete.");
+                Ok(meeting)
+            }
+            Err(e) => {
+                warn(app, "audio", format!("This recording has a problem: {e:#}"));
+                store.mark_interrupted(&id)
+            }
+        }
+    }
+}
+
+fn run_worker(
+    app: AppHandle,
+    store: Arc<Store>,
+    mut transcriber: LiveTranscriber,
+    rx: crossbeam_channel::Receiver<AudioChunk>,
+    problems: sa_audio::ProblemFeed,
+    meeting_id: String,
+    recordings_dir: PathBuf,
+    keep_awake: bool,
+) {
+    let _awake = keep_awake.then(KeepAwake::new);
+    let mut silence = MicSilenceWatch::default();
+    let mut last_levels = Instant::now();
+    let mut last_disk_check = Instant::now();
+    let mut low_disk_warned = false;
+    let mut transcribe_failed = false;
+
+    let mut activity = crate::labels::CallActivity::default();
+    let mut timeline_ms: u64 = 0; // the transcriber's clock (matches the WAV)
+    let save = |segments: Vec<sa_stt::Segment>, activity: &crate::labels::CallActivity| {
+        for s in segments {
+            let speaker = activity.label(s.start_ms, s.end_ms);
+            if let Err(e) = store.add_segment(&meeting_id, s.start_ms, s.end_ms, &s.text, speaker) {
+                log::error!("could not save segment: {e:#}");
+            }
+            let _ = app.emit(
+                "segment",
+                LiveSegment { meeting_id: meeting_id.clone(), start_ms: s.start_ms, end_ms: s.end_ms, text: s.text, speaker: speaker.map(str::to_string) },
+            );
+        }
+    };
+
+    let mut behind_warned = false;
+    for chunk in rx.iter() {
+        let chunk_ms = (chunk.samples.len() as u64 * 1000) / sa_audio::SAMPLE_RATE as u64;
+
+        if let Some(problem) = problems.take() {
+            warn(&app, "audio", problem);
+        }
+        if chunk.skipped_samples > 0 {
+            // Keep transcript timestamps in step with the WAV after live audio was skipped.
+            let skipped_ms = (chunk.skipped_samples as u64 * 1000) / sa_audio::SAMPLE_RATE as u64;
+            transcriber.advance_time(skipped_ms);
+            timeline_ms += skipped_ms;
+            if !behind_warned {
+                behind_warned = true;
+                warn(&app, "transcription-behind", "This laptop can't keep up with live transcription, so some live text is missing. The audio recording is complete.");
+            }
+        }
+
+        if last_levels.elapsed() >= Duration::from_millis(150) {
+            last_levels = Instant::now();
+            let _ = app.emit("levels", Levels { mic: chunk.mic_rms, system: chunk.system_rms });
+        }
+        if silence.update(chunk.mic_rms, chunk.system_rms, chunk_ms) {
+            warn(
+                &app,
+                "mic-silent",
+                "We can hear the call but not your microphone. Check the microphone in Settings → Sound, or pick another one next time.",
+            );
+        }
+        if last_disk_check.elapsed() >= Duration::from_secs(30) {
+            last_disk_check = Instant::now();
+            if let Some(free) = guard::free_bytes(&recordings_dir) {
+                if free < guard::LOW_DISK_WARNING && !low_disk_warned {
+                    low_disk_warned = true;
+                    warn(&app, "low-disk", format!("Disk space is low ({} MB left). Stop soon to keep the recording safe.", free / 1024 / 1024));
+                }
+            }
+        }
+
+        activity.record(timeline_ms, timeline_ms + chunk_ms, chunk.system_rms);
+        timeline_ms += chunk_ms;
+
+        if transcribe_failed {
+            continue; // keep recording audio even if transcription broke
+        }
+        match transcriber.push(&chunk.samples) {
+            Ok(segments) => save(segments, &activity),
+            Err(e) => {
+                transcribe_failed = true;
+                warn(&app, "transcriber-error", format!("Live transcription stopped ({e:#}). The audio is still being recorded."));
+            }
+        }
+    }
+
+    if !transcribe_failed {
+        match transcriber.finish() {
+            Ok(segments) => save(segments, &activity),
+            Err(e) => log::error!("final transcription flush failed: {e:#}"),
+        }
+    }
+}
+
+/// "2026-11-27_14-05_Staff meeting.wav" with characters Windows doesn't allow removed.
+pub fn wav_file_name(title: &str) -> String {
+    let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+    let clean: String = title
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let clean: String = clean.chars().take(60).collect();
+    let clean = clean.trim_end_matches(['.', ' ']);
+    if clean.is_empty() { format!("{stamp}.wav") } else { format!("{stamp}_{clean}.wav") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wav_file_name;
+
+    #[test]
+    fn wav_names_are_safe() {
+        let n = wav_file_name("Staff: Year 7 / Term 4?");
+        assert!(n.ends_with("_Staff Year 7 Term 4.wav"), "{n}");
+        assert!(!wav_file_name("   ").contains('_') || wav_file_name("   ").matches('_').count() == 1);
+        assert!(wav_file_name("a.").ends_with("_a.wav"));
+    }
+}

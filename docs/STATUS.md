@@ -1,0 +1,158 @@
+# SummaryAI — build status (27 Nov 2026)
+
+v0.1 = record mic + call audio → live transcript → saved meetings (read, copy, export, rename, delete).
+Written from scratch (clean room — see docs/SPEC.md). No code from the old app.
+
+| Part | Where | State |
+|---|---|---|
+| Storage (SQLite, export) | `src-tauri/crates/sa-store` | done, 13 tests pass |
+| UI (Record, Meetings, Detail, Settings, recording bar) | `src/` | done, `pnpm build` passes; not yet run in the app |
+| Speech-to-text (Silero VAD + Parakeet v3 via sherpa-onnx, model download) | `src-tauri/crates/sa-stt` | done, 11 tests pass (+1 ignored needing the real model); never run on real speech yet |
+| Audio capture (mic + WASAPI loopback, 16 kHz mix, crash-safe WAV) | `src-tauri/crates/sa-audio` | done, 9 tests pass; real 5 s mic capture worked (skipped the virtual "Sharing Audio" mic); loopback not confirmed |
+| App glue (session, commands, keep-awake, disk checks, mic-silent warning, close guard) | `src-tauri/src` | compiles, 5 tests pass |
+
+`cargo test --workspace`: 38 passed, 0 failed (27 Nov).
+
+## Round-table code review (27 Nov) — fix list
+Transcript: `cjc-meet/tools/roundtable/runs/2026-11-26T23-27-50-514Z.md`. Checked against the code:
+
+P0 (confirmed in code) — **all four fixed 27 Nov**, 38 tests pass, no warnings; not yet tested in the
+running app (no new unit tests for the mic-stall/close paths):
+- write/flush errors are kept, shown live ("audio" warning) and returned; the meeting is marked "interrupted";
+- mic stall → after 1 s the mixer pads silence at real time, warns after 3 s, says when the mic is back;
+- closing waits for Starting/Stopping, stops, then exits; a failed stop keeps the app open with a message;
+- `AudioChunk.skipped_samples` → `advance_time`, plus a one-time "transcription-behind" warning.
+1. **WAV write/flush errors are only logged** (`sa-audio` `Worker::emit` l.298, `run` l.331) and `run` still
+   returns `Ok`. Keep the first error and return it; `Session::stop` calls `finish_meeting` *before*
+   checking the capture result → a broken recording is reported as fine. Mark it and warn the user.
+2. **Mic is the master clock** (`Worker::emit` l.286–288): if the mic dies/unplugs, nothing is written or
+   sent, and all warnings (computed per chunk in `run_worker`) go silent. Drive the mixer by wall clock,
+   pad missing sources with silence, surface cpal stream errors as warnings.
+3. **Close while recording** (`lib.rs`): dialog shows for any phase ≠ Idle but `stop_current` only accepts
+   Active, and the callback calls `app.exit(0)` even if stop failed. Wait for Starting/Stopping to finish;
+   never exit after a failed stop.
+4. **Dropped live chunks are invisible** (`try_send` Full → `debug!`, l.308): transcript timestamps then drift
+   from the WAV. Add a `skipped_samples` count to `AudioChunk`; session calls `transcriber.advance_time`.
+
+P1
+5. Loopback opened once; rebuild stream + resampler when the default output device changes (headset/Bluetooth).
+6. Model download checks size only: pin SHA-256 per file (compute when the model is first downloaded).
+7. `export_meeting` writes any path from the webview: restrict to .txt/.md (UI already uses the save dialog).
+8. Sync Tauri commands run on the main thread: make DB/disk commands `#[tauri::command(async)]`.
+9. Per-callback `Vec` allocation in `build_typed` (real-time path); `MAX_SYS_BACKLOG` trims 0.5 s at once.
+
+Panel's wrong claim (do NOT do): calling `advance_time` on pause/resume — pause already drops audio from
+both the WAV and the transcriber, so they stay in step.
+Not reviewed by the panel (context was truncated): `sa-store` SQL, archive extraction safety, CSP, UI.
+
+## First real run (27 Nov)
+- Models downloaded with the app's own code (VAD 0.6 MB + Parakeet 487 MB archive → 4 files).
+- Real transcription of a 22 s English TTS sample: 5 correct segments in 3.8 s incl. model load;
+  the one-word "Thanks." was dropped (VAD min speech/short word — check with real speech).
+- **Windows 11 ships an old `onnxruntime.dll` (1.17) in System32.** If our DLLs aren't next to the exe,
+  Windows loads that one and sherpa-onnx crashes (API version 28 unavailable, access violation).
+  The installer must put `onnxruntime.dll` + `sherpa-onnx-c-api.dll` next to `summaryai.exe`.
+- `tauri dev` starts the app and the window opens. Dev URL pinned to 127.0.0.1 (Vite on ::1 only
+  otherwise); dev commands use npm because pnpm isn't on the user's PATH.
+- Not yet tried by a person: recording, live transcript, meetings list, export.
+
+## Smaller fixes (27 Nov) — done, 38 tests pass
+- P1-6: SHA-256 pinned for all 5 model files, checked after download; bad files deleted.
+- P1-7: `export_meeting` only writes .txt/.md.
+- P1-8: DB/disk commands run off the main thread (`#[tauri::command(async)]`).
+- P1-9: no per-callback allocation in the audio callback.
+- **Still open: P1-5 loopback rebuild when the default output device changes.**
+
+## v0.2 summaries — plan (next, after the usage reset)
+- New crate `sa-summary`: `llama-cpp-2` (latest that supports Gemma 4; builds llama.cpp with CMake,
+  CPU only). Model `gemma-4-E2B-it-Q4_K_M.gguf` (Apache 2.0) at `<app_data>/models/summary/`;
+  for testing copy the existing file from `%APPDATA%\com.schoolmeetingai.app\models\summary\`
+  (the model file is Google's, not the old app's code). Download from the owner's GitHub release later.
+- Chat template from the GGUF; context ~8k; long transcripts: summarise chunks, then combine.
+- Output Markdown: Overview, Key points, Decisions, Action items (who / what / by when), Follow-ups.
+- `sa-store` migration v2: `summaries(meeting_id PK, markdown, model, created_at)`; export includes it.
+- Commands `summary_status`, `summarize_meeting(id)` (+ "summary-progress" events); UI: Summary
+  section in the meeting page with a Summarise button, progress, safe Markdown (react-markdown).
+- Clean-room rule applies (no reading the old app's summary code).
+
+### Progress 27 Nov (stopped at 89% usage)
+- Gemma model copied to `%APPDATA%\com.summaryai.app\models\summary\` (sha256 740185b2…34b8 ✓).
+- `crates/sa-summary` created (Cargo.toml with llama-cpp-2 =0.1.161, lib.rs is a placeholder);
+  llama.cpp builds optimised in dev (`profile.dev.package.llama-cpp-sys-2`). API sheet:
+  `cjc-meet/tools/roundtable/runs/llama-cpp-2-api.txt`.
+- Round table as code writer **did not work**: the moderator writes a verdict, not files, GLM ran out
+  of tokens, Kimi's code was cut off. Verdict notes worth keeping: backend in
+  `OnceLock<Result<LlamaBackend,String>>`, per-call context, `LlamaSampler::greedy()`, stop on
+  `is_eog`, decode by collecting tokens + `detokenize` once. The headset verdict (`headset-code.md`)
+  has the design but no full file either.
+- Next: write `sa-summary` + headset patch directly (or a single-model Fireworks script with a big
+  token budget), then store migration v2 + commands + UI.
+
+## Prototype v0.2 (27 Nov, afternoon) — built
+- **Summaries**: `crates/sa-summary` (llama-cpp-2 0.1.161, Gemma 4 E2B). Gemma 4's chat format isn't
+  known to llama.cpp's built-in formatter, so we build `<bos><|turn>user\n…<turn|>\n<|turn>model\n`.
+  Real test: correct minutes for a short staff meeting in 23 s incl. load. Chunking 3500/250/800 with
+  recursive condensing; long lines split. DB migration v2 (`summaries`), exports include the summary,
+  meeting page has Summarise / Rewrite / Cancel / Copy summary (safe Markdown, no HTML).
+- **Light on the laptop**: live STT max 2 threads; summaries only when not recording, one at a time,
+  whole app at BELOW_NORMAL priority while summarising, model dropped right after, ≥3 GB free RAM check.
+- **Headset switch**: the audio thread checks the default output every 3 s and re-opens loopback on the
+  new device (resampler rebuilt, user told "Call audio now comes from …"). Not yet tried with a real headset.
+- Round table (light-laptop.md) advice applied: smaller batches (n_batch 256, n_ubatch 128), constants.
+  Not applied yet: reuse one llama context per summary (perf), flash-attention/q8 KV (API unverified),
+  call-ended gate, ~1B fallback model for 8 GB laptops, 60-min benchmark on battery.
+- 43 tests pass. **Summary model download in the app works**: two parts from the owner's GitHub release
+  (`CJC_Meeting/releases/download/models-v1/gemma-4-E2B-it-Q4_K_M.gguf.part1/.part2`), appended into
+  `.installing`, Range resume, SHA-256 checked, then renamed. Real run 27 Nov: 3.1 GB in 11 min, hash ✓.
+  Resume after a dropped connection is unit-tested only (offset maths), not yet on a real cut.
+
+## v0.3 speakers + settings (27 Nov, afternoon) — built, 53 tests pass
+- **You/Others live** (`src/labels.rs`): per 100 ms chunk, call audio present if loopback RMS > -45 dBFS;
+  a line is "Others" when ≥30 % of it had call audio; no labels until 1 s of call audio (room meetings
+  stay unlabelled). Stored in `segments.speaker` (DB migration v3), shown as coloured tags live and after.
+- **Speaker names** (`sa-stt/src/speakers.rs`): "Identify speakers" on the meeting page → WeSpeaker
+  ResNet34 embeddings per line ≥1 s, average-linkage clustering (cosine ≥ 0.55), short lines take the
+  nearest speaker; "You" lines kept. Real test with two Windows voices: 8/8 lines correct in 1.2 s.
+  Model 26 MB auto-downloaded from sherpa-onnx releases (sha256 e9848563…9012). Click a name to rename
+  (renaming onto an existing name merges). Exports and the summary prompt include speaker names.
+- **Settings** (round table `settings.md`, panel's 13-item list; first batch): delete recordings after N
+  days, delete whole meetings after N days (both default Never — panel suggested 7 days for audio, owner
+  to decide), consent reminder (on, editable wording, confirm step before Start), write minutes
+  automatically on stop (off), text size 100/125/150 %, keep laptop awake (Advanced). Retention runs at
+  start-up and on save; only deletes inside the recordings folder. No performance settings (by design).
+- Next from the panel: IT policy via HKLM (locked controls), recordings folder picker, DOCX export,
+  troubleshooting logging level, "Capturing: call / mic only" indicator, battery gate for auto-minutes.
+
+## v0.3.0 installer (27 Nov) — built
+- `%USERPROFILE%\summaryai-target\release\bundle\nsis\SummaryAI_0.3.0_x64-setup.exe` (11.1 MB, unsigned,
+  per-user install). Bundles next to the exe: sherpa-onnx + ONNX Runtime DLLs (avoids Windows' old
+  System32 onnxruntime.dll), VC++ runtime DLLs, THIRD_PARTY_NOTICES.md. Models download in the app.
+- Release exe smoke test: starts, 48 MB RAM idle. Not yet installed/tested from the installer.
+- Meeting templates (8, `sa-summary/src/templates.rs`): picked on Record ("Type of meeting"), saved per
+  meeting (DB migration v4), changeable on the Summary card before Rewrite. 54 tests pass.
+- Icon: reuses the owner's School Meeting AI icon for now (`icons/source-icon-1024.png`).
+- Build note: first bundle attempt failed downloading NSIS (connection reset); a retry worked.
+
+## Owner feedback (27 Nov, first try)
+- Voice/transcription quality "really good", speech detection good.
+- **Names are not recognised well** (people's names). Later options, in order:
+  1. A "names list" in Settings (staff/students for this meeting) used as **hotwords** — sherpa-onnx
+     supports hotwords with `modified_beam_search`; verify it works for the NeMo Parakeet transducer.
+  2. Fuzzy-correct transcript words against that list after transcription (cheap, always works).
+  3. In v0.2, give the summary model the names list so summaries spell them right.
+- "Download model" card didn't appear — expected on this laptop because the models were already
+  downloaded during testing. Must still be checked on a PC without models (or after deleting
+  `%APPDATA%\com.summaryai.app\models`).
+
+## Next steps
+1. Review pass of the agents' code (not yet done) and a first `pnpm tauri dev` run.
+2. Bundle sherpa-onnx runtime DLLs next to the exe: `sherpa-onnx-c-api.dll`, `onnxruntime.dll`
+   (+ to be safe `onnxruntime_providers_shared.dll`, `sherpa-onnx-cxx-api.dll`) from
+   `%USERPROFILE%\summaryai-target\sherpa-onnx-prebuilt\sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-lib\lib\`.
+   Also ship the VC++ runtime app-locally (some school PCs lack it).
+3. Download the speech model (≈490 MB, needs the owner's OK) and run `pnpm tauri dev` for a real test.
+4. App icon (`pnpm tauri icon <png>`), THIRD_PARTY_NOTICES.md, git (git is not installed on this PC).
+5. Re-run the round table off the school network: `tools/roundtable/runs/brief.md` in the cjc-meet repo.
+
+Build: `$env:CARGO_TARGET_DIR="$env:USERPROFILE\summaryai-target"` then from `src-tauri`: `cargo test --workspace`;
+from the project root: `pnpm tauri dev`.

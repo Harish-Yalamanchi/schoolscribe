@@ -1,0 +1,22 @@
+[package]
+name = "sa-stt"
+version = "0.1.0"
+edition = "2024"
+description = "SummaryAI speech-to-text: Silero VAD + NeMo Parakeet TDT v3 via sherpa-onnx, plus model download"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+sherpa-onnx = { version = "2.0.3", default-features = false, features = ["shared"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "http2", "system-proxy"] }
+tokio = { version = "1.54.1", features = ["fs", "io-util", "rt", "time"] }
+futures-util = "0.3.34"
+bzip2 = "0.6"
+tar = "0.4.46"
+sha2 = "0.11"
+hound = "3.5"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt", "macros"] }

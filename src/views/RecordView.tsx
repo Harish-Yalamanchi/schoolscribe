@@ -1,0 +1,236 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Mic, Pause, Play, Square, X, TriangleAlert } from "lucide-react";
+import { api, type DeviceInfo, type Template } from "../api";
+import { Button, Card, Meter, PageTitle } from "../components/ui";
+import { ModelDownloadCard } from "../components/ModelDownloadCard";
+import { formatStamp } from "../lib/format";
+import { useModels } from "../lib/models";
+import { useRecording } from "../lib/recording";
+import { useToast } from "../components/Toast";
+import { SpeakerTag } from "../components/Speakers";
+import { useSettings } from "../lib/settings";
+
+function micLabel(d: DeviceInfo): string {
+  let s = d.name;
+  if (d.isRecommended) s += " (recommended)";
+  if (d.isVirtual) s += " — virtual – may not pick up your voice";
+  return s;
+}
+
+function pickDefaultMic(list: DeviceInfo[]): string {
+  const pick =
+    list.find((d) => d.isRecommended) ??
+    list.find((d) => d.isSystemDefault && !d.isVirtual) ??
+    list.find((d) => !d.isVirtual) ??
+    list[0];
+  return pick?.name ?? "";
+}
+
+export function RecordView({ onStop }: { onStop: () => void }) {
+  const models = useModels();
+  const toast = useToast();
+  const { rec, active, segments, levels, warning, dismissWarning, start, pause, resume, busy } = useRecording();
+  const [title, setTitle] = useState("");
+  const [mics, setMics] = useState<DeviceInfo[]>([]);
+  const { settings } = useSettings();
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [template, setTemplate] = useState("staff");
+  useEffect(() => {
+    api.listTemplates().then(setTemplates).catch(() => setTemplates([]));
+  }, []);
+  const [confirmConsent, setConfirmConsent] = useState(false);
+  const begin = () => {
+    setConfirmConsent(false);
+    void start({ title: title.trim(), micName: mic || null, captureSystem: system, template });
+  };
+  const [mic, setMic] = useState("");
+  const [micsLoaded, setMicsLoaded] = useState(false);
+  const [system, setSystem] = useState(true);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .listMicrophones()
+      .then((l) => {
+        if (!alive) return;
+        setMics(l);
+        setMic(pickDefaultMic(l));
+      })
+      .catch(() => alive && toast.error("Couldn't list your microphones. Check that one is plugged in and allowed in Windows privacy settings."))
+      .finally(() => alive && setMicsLoaded(true));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Auto-scroll unless the user scrolled up.
+  const listRef = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const onScroll = () => {
+    const el = listRef.current;
+    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  };
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [segments]);
+
+  const warningBanner = warning && (
+    <div role="alert" className="mb-4 flex items-start gap-3 rounded-lg border border-line border-l-4 border-l-danger bg-surface p-3 text-sm">
+      <TriangleAlert className="mt-0.5 size-5 shrink-0 text-danger" aria-hidden />
+      <p className="flex-1">{warning.message}</p>
+      <button onClick={dismissWarning} aria-label="Dismiss warning" className="rounded p-0.5 text-muted hover:text-ink">
+        <X className="size-4" />
+      </button>
+    </div>
+  );
+
+  if (!active) {
+    if (!models.status) {
+      return (
+        <div>
+          <PageTitle>Record</PageTitle>
+          {models.error ? <p role="alert" className="text-danger">{models.error}</p> : <p className="text-muted">Loading…</p>}
+        </div>
+      );
+    }
+    if (!models.status.installed) {
+      return (
+        <div>
+          <PageTitle>Record</PageTitle>
+          <ModelDownloadCard models={models} />
+        </div>
+      );
+    }
+    const selected = mics.find((d) => d.name === mic);
+    return (
+      <div className="max-w-2xl">
+        <PageTitle>Record</PageTitle>
+        {warningBanner}
+        <Card className="space-y-5">
+          <div>
+            <label htmlFor="title" className="mb-1.5 block text-sm font-medium">Meeting title</label>
+            <input
+              id="title"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="e.g. Year 5 planning"
+              className="w-full rounded-lg border border-line bg-bg px-3 py-2.5 text-sm placeholder:text-muted"
+            />
+          </div>
+          <div>
+            <label htmlFor="template" className="mb-1.5 block text-sm font-medium">Type of meeting</label>
+            <select
+              id="template"
+              value={template}
+              onChange={(e) => setTemplate(e.target.value)}
+              className="w-full rounded-lg border border-line bg-bg px-3 py-2.5 text-sm"
+            >
+              {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+            <p className="mt-1 text-xs text-muted">
+              {templates.find((t) => t.id === template)?.description ?? ""} The minutes follow this layout; you can change it later.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="mic" className="mb-1.5 block text-sm font-medium">Microphone</label>
+            <select
+              id="mic"
+              value={mic}
+              onChange={(e) => setMic(e.target.value)}
+              disabled={mics.length === 0}
+              className="w-full rounded-lg border border-line bg-bg px-3 py-2.5 text-sm"
+            >
+              {mics.length === 0 && <option value="">{micsLoaded ? "No microphone found" : "Looking for microphones…"}</option>}
+              {mics.map((d) => (
+                <option key={d.name} value={d.name}>{micLabel(d)}</option>
+              ))}
+            </select>
+            {selected?.isVirtual && (
+              <p className="mt-1.5 text-xs text-muted">This looks like a virtual microphone and may not pick up your voice.</p>
+            )}
+          </div>
+          <label className="flex cursor-pointer items-start gap-3">
+            <input
+              type="checkbox"
+              checked={system}
+              onChange={(e) => setSystem(e.target.checked)}
+              className="mt-0.5 size-5 accent-primary"
+            />
+            <span>
+              <span className="block text-sm font-medium">Include call audio (Teams/Zoom)</span>
+              <span className="block text-xs text-muted">Also records what you hear from other people on the call.</span>
+            </span>
+          </label>
+          {confirmConsent ? (
+            <div role="alertdialog" aria-label="Before you record" className="space-y-3 rounded-lg border border-primary p-4">
+              <p className="text-sm font-medium">{settings?.consentText}</p>
+              <div className="flex gap-2">
+                <Button onClick={() => setConfirmConsent(false)}>Cancel</Button>
+                <Button variant="primary" className="flex-1" onClick={begin}>
+                  <Mic className="size-4" aria-hidden />I've told everyone — start recording
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button
+              variant="primary"
+              className="w-full !py-4 text-lg"
+              disabled={busy || (mics.length > 0 && !mic)}
+              onClick={() => (settings?.consentReminder ? setConfirmConsent(true) : begin())}
+            >
+              <Mic className="size-6" aria-hidden />
+              Start recording
+            </Button>
+          )}
+          <p className="text-center text-xs text-muted">Let everyone in the meeting know you are recording.</p>
+        </Card>
+      </div>
+    );
+  }
+
+  const paused = rec.state === "paused";
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageTitle
+        right={
+          <div className="flex gap-2">
+            <Button onClick={paused ? resume : pause} disabled={busy}>
+              {paused ? <Play className="size-4" aria-hidden /> : <Pause className="size-4" aria-hidden />}
+              {paused ? "Resume" : "Pause"}
+            </Button>
+            <Button variant="danger" onClick={onStop} disabled={busy}>
+              <Square className="size-4" aria-hidden />
+              Stop
+            </Button>
+          </div>
+        }
+      >
+        {rec.meeting?.title || "Recording"}
+      </PageTitle>
+      {warningBanner}
+      <Card className="mb-4 space-y-2">
+        <Meter label={rec.micName ? "Microphone" : "Mic"} value={levels.mic} />
+        <Meter label="Call audio" value={levels.system} />
+        {rec.micName && <p className="text-xs text-muted">Using: {rec.micName}</p>}
+      </Card>
+      <Card className="flex min-h-0 flex-1 flex-col !p-0">
+        <h2 className="border-b border-line px-5 py-3 text-sm font-semibold">Live transcript</h2>
+        <div ref={listRef} onScroll={onScroll} className="flex-1 space-y-2 overflow-y-auto px-5 py-4" aria-live="off">
+          {segments.length === 0 ? (
+            <p className="text-sm text-muted">{paused ? "Paused." : "Listening… text appears here a few seconds after people speak."}</p>
+          ) : (
+            segments.map((s, i) => (
+              <p key={`${s.startMs}-${i}`} className="text-[15px] leading-relaxed">
+                <span className="mr-2 font-mono text-xs text-muted">{formatStamp(s.startMs)}</span>
+                <SpeakerTag name={s.speaker} />
+                {s.text}
+              </p>
+            ))
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+}

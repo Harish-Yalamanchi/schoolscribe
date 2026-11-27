@@ -1,0 +1,216 @@
+//! "Who spoke": after a meeting, group transcript lines by voice.
+//!
+//! For every line long enough to judge (≥ 1 s), a WeSpeaker ResNet34 voice embedding is computed
+//! from the recording (sherpa-onnx `SpeakerEmbeddingExtractor`). Embeddings are grouped with
+//! average-linkage clustering on cosine similarity; short lines take the speaker of the nearest
+//! judged line. Speakers are numbered by first appearance ("Speaker 1", "Speaker 2", …).
+
+use std::path::Path;
+
+use anyhow::{Context, anyhow, bail};
+use sherpa_onnx::{SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig};
+
+pub const SPEAKER_MODEL_FILE: &str = "wespeaker_en_voxceleb_resnet34_LM.onnx";
+pub const SPEAKER_MODEL_URL: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx";
+pub const SPEAKER_MODEL_BYTES: u64 = 26_530_550;
+pub const SPEAKER_MODEL_SHA256: &str = "e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012";
+
+const SAMPLE_RATE: usize = 16_000;
+const MIN_JUDGE_MS: u64 = 1_000;
+/// Two groups are the same person when their average cosine similarity is at least this.
+const SAME_SPEAKER: f32 = 0.55;
+
+/// A transcript line to place: its id and where it is in the recording.
+#[derive(Debug, Clone, Copy)]
+pub struct Line {
+    pub id: i64,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+pub fn speaker_model_path(app_data: &Path) -> std::path::PathBuf {
+    crate::models::models_dir(app_data).join(SPEAKER_MODEL_FILE)
+}
+
+/// Returns (line id, speaker number starting at 1). `threads` caps CPU use.
+pub fn identify(model: &Path, wav: &Path, lines: &[Line], threads: i32) -> anyhow::Result<Vec<(i64, usize)>> {
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let audio = read_wav_16k(wav)?;
+    let cfg = SpeakerEmbeddingExtractorConfig {
+        model: Some(model.to_str().ok_or_else(|| anyhow!("model path is not valid UTF-8"))?.to_string()),
+        num_threads: threads.max(1),
+        debug: false,
+        provider: Some("cpu".into()),
+    };
+    let ex = SpeakerEmbeddingExtractor::create(&cfg)
+        .ok_or_else(|| anyhow!("Could not load the speaker model; try downloading it again"))?;
+
+    // Embed every line that is long enough.
+    let mut judged: Vec<(usize, Vec<f32>)> = Vec::new(); // (index into lines, embedding)
+    for (i, l) in lines.iter().enumerate() {
+        if l.end_ms.saturating_sub(l.start_ms) < MIN_JUDGE_MS {
+            continue;
+        }
+        let a = (l.start_ms as usize * SAMPLE_RATE / 1000).min(audio.len());
+        let b = (l.end_ms as usize * SAMPLE_RATE / 1000).min(audio.len());
+        if b <= a + SAMPLE_RATE / 2 {
+            continue;
+        }
+        let stream = ex.create_stream().ok_or_else(|| anyhow!("speaker model stream failed"))?;
+        stream.accept_waveform(SAMPLE_RATE as i32, &audio[a..b]);
+        stream.input_finished();
+        if !ex.is_ready(&stream) {
+            continue;
+        }
+        if let Some(e) = ex.compute(&stream) {
+            judged.push((i, normalise(e)));
+        }
+    }
+    if judged.is_empty() {
+        bail!("The lines are too short to tell voices apart.");
+    }
+
+    let groups = cluster(&judged.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>(), SAME_SPEAKER);
+    let mut speaker_of_line: Vec<Option<usize>> = vec![None; lines.len()];
+    for (k, (i, _)) in judged.iter().enumerate() {
+        speaker_of_line[*i] = Some(groups[k]);
+    }
+    // Short lines: copy the nearest judged line in time.
+    for i in 0..lines.len() {
+        if speaker_of_line[i].is_none() {
+            let nearest = judged
+                .iter()
+                .min_by_key(|(j, _)| lines[*j].start_ms.abs_diff(lines[i].start_ms))
+                .map(|(j, _)| *j);
+            speaker_of_line[i] = nearest.and_then(|j| speaker_of_line[j]);
+        }
+    }
+    Ok(number_by_first_appearance(lines, &speaker_of_line))
+}
+
+fn number_by_first_appearance(lines: &[Line], groups: &[Option<usize>]) -> Vec<(i64, usize)> {
+    let mut order: Vec<usize> = Vec::new();
+    let mut idx: Vec<usize> = (0..lines.len()).collect();
+    idx.sort_by_key(|&i| lines[i].start_ms);
+    let mut out = Vec::new();
+    for i in idx {
+        if let Some(g) = groups[i] {
+            let n = match order.iter().position(|&x| x == g) {
+                Some(p) => p + 1,
+                None => {
+                    order.push(g);
+                    order.len()
+                }
+            };
+            out.push((lines[i].id, n));
+        }
+    }
+    out
+}
+
+fn normalise(mut v: Vec<f32>) -> Vec<f32> {
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if n > 0.0 {
+        v.iter_mut().for_each(|x| *x /= n);
+    }
+    v
+}
+
+fn cos(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// Average-linkage agglomerative clustering of unit vectors; returns a group id per vector.
+fn cluster(v: &[Vec<f32>], threshold: f32) -> Vec<usize> {
+    let mut groups: Vec<Vec<usize>> = (0..v.len()).map(|i| vec![i]).collect();
+    loop {
+        let mut best: Option<(usize, usize, f32)> = None;
+        for a in 0..groups.len() {
+            for b in a + 1..groups.len() {
+                let mut s = 0.0;
+                for &i in &groups[a] {
+                    for &j in &groups[b] {
+                        s += cos(&v[i], &v[j]);
+                    }
+                }
+                let avg = s / (groups[a].len() * groups[b].len()) as f32;
+                if best.is_none_or(|(_, _, bs)| avg > bs) {
+                    best = Some((a, b, avg));
+                }
+            }
+        }
+        match best {
+            Some((a, b, s)) if s >= threshold => {
+                let merged = groups.remove(b);
+                groups[a].extend(merged);
+            }
+            _ => break,
+        }
+    }
+    let mut out = vec![0; v.len()];
+    for (g, members) in groups.iter().enumerate() {
+        for &i in members {
+            out[i] = g;
+        }
+    }
+    out
+}
+
+fn read_wav_16k(path: &Path) -> anyhow::Result<Vec<f32>> {
+    let mut r = hound::WavReader::open(path).with_context(|| format!("Could not open the recording {}", path.display()))?;
+    let spec = r.spec();
+    if spec.sample_rate as usize != SAMPLE_RATE || spec.channels != 1 {
+        bail!("The recording has an unexpected format ({} Hz, {} channels)", spec.sample_rate, spec.channels);
+    }
+    Ok(r.samples::<i16>().filter_map(Result::ok).map(|s| s as f32 / 32768.0).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clusters_two_voices() {
+        let a = normalise(vec![1.0, 0.1, 0.0]);
+        let a2 = normalise(vec![0.9, 0.2, 0.0]);
+        let b = normalise(vec![0.0, 0.1, 1.0]);
+        let b2 = normalise(vec![0.1, 0.0, 0.9]);
+        let g = cluster(&[a, b.clone(), a2, b2], SAME_SPEAKER);
+        assert_eq!(g[0], g[2]);
+        assert_eq!(g[1], g[3]);
+        assert_ne!(g[0], g[1]);
+    }
+
+    /// Needs models: SA_MODELS_APPDATA (app data dir with speech + speaker models), SA_TEST_WAV.
+    #[test]
+    #[ignore]
+    fn integration_two_voices() {
+        let app = std::path::PathBuf::from(std::env::var("SA_MODELS_APPDATA").unwrap());
+        let wav = std::path::PathBuf::from(std::env::var("SA_TEST_WAV").unwrap());
+        let mut t = crate::LiveTranscriber::new(&crate::models::paths(&app).unwrap()).unwrap();
+        let audio = read_wav_16k(&wav).unwrap();
+        let mut segs = Vec::new();
+        for c in audio.chunks(1600) {
+            segs.extend(t.push(c).unwrap());
+        }
+        segs.extend(t.finish().unwrap());
+        let lines: Vec<Line> =
+            segs.iter().enumerate().map(|(i, s)| Line { id: i as i64, start_ms: s.start_ms, end_ms: s.end_ms }).collect();
+        let started = std::time::Instant::now();
+        let who = identify(&speaker_model_path(&app), &wav, &lines, 2).unwrap();
+        println!("identify took {:.2}s", started.elapsed().as_secs_f32());
+        for (id, n) in &who {
+            println!("Speaker {n}: {}", segs[*id as usize].text);
+        }
+    }
+
+    #[test]
+    fn numbers_by_first_appearance() {
+        let lines: Vec<Line> = (0..4).map(|i| Line { id: i, start_ms: i as u64 * 1000, end_ms: 0 }).collect();
+        let r = number_by_first_appearance(&lines, &[Some(7), Some(3), Some(7), None]);
+        assert_eq!(r, vec![(0, 1), (1, 2), (2, 1)]);
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "sa-audio"
+version = "0.1.0"
+edition = "2024"
+description = "SummaryAI audio capture: microphone + system (loopback) audio, 16 kHz mono mix, crash-safe WAV"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+crossbeam-channel.workspace = true
+cpal = "0.18"
+rubato = "5"
+hound = "3.5.1"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+

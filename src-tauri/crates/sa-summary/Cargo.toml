@@ -1,0 +1,15 @@
+[package]
+name = "sa-summary"
+version = "0.1.0"
+edition = "2024"
+description = "SummaryAI local meeting summaries (llama.cpp via llama-cpp-2, Gemma 4 GGUF)"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+llama-cpp-2 = "=0.1.161"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "http2", "system-proxy"] }
+tokio = { version = "1.54.1", features = ["fs", "io-util", "rt", "time"] }
+futures-util = "0.3.34"
+sha2 = "0.11"

@@ -1,0 +1,320 @@
+//! SummaryAI local meeting summaries: llama.cpp (via llama-cpp-2) running Gemma 4 E2B on the CPU.
+//!
+//! Light on the laptop: the model is loaded only for a summary and dropped afterwards (the caller
+//! owns `Summarizer`), thread count is capped by the caller, and long transcripts are summarised in
+//! chunks so the context (and its memory) stays small.
+
+pub mod download;
+pub mod templates;
+
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, anyhow, bail};
+use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::llama_backend::LlamaBackend;
+use llama_cpp_2::llama_batch::LlamaBatch;
+use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
+use llama_cpp_2::sampling::LlamaSampler;
+use serde::Serialize;
+
+pub const MODEL_FILE: &str = "gemma-4-E2B-it-Q4_K_M.gguf";
+const N_CTX: u32 = 8192;
+const N_BATCH: usize = 256; // smaller batches = smaller compute buffers (less RAM)
+const MAX_NEW_TOKENS: usize = 800;
+/// Transcript tokens that fit in one pass next to the prompt and the answer.
+const SINGLE_PASS_TOKENS: usize = 5500;
+const CHUNK_TOKENS: usize = 3500;
+const NOTES_MAX_TOKENS: usize = 250;
+
+pub fn model_path(app_data: &Path) -> PathBuf {
+    app_data.join("models").join("summary").join(MODEL_FILE)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    /// "loading" | "reading" | "writing"
+    pub stage: String,
+    pub done: u32,
+    pub total: u32,
+}
+
+fn backend() -> anyhow::Result<&'static LlamaBackend> {
+    static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
+    BACKEND
+        .get_or_init(|| {
+            LlamaBackend::init().map_err(|e| e.to_string()).map(|mut b| {
+                b.void_logs(); // keep llama.cpp's own logging out of our log
+                b
+            })
+        })
+        .as_ref()
+        .map_err(|e| anyhow!("Could not start the summary engine: {e}"))
+}
+
+pub struct Summarizer {
+    model: LlamaModel,
+    threads: i32,
+}
+
+impl Summarizer {
+    pub fn load(model_path: &Path, threads: i32) -> anyhow::Result<Self> {
+        if !model_path.is_file() {
+            bail!("The summary model isn't installed ({}).", model_path.display());
+        }
+        let model = LlamaModel::load_from_file(backend()?, model_path, &LlamaModelParams::default())
+            .context("The summary model file is missing or damaged")?;
+        Ok(Self { model, threads: threads.clamp(1, 4) })
+    }
+
+    /// Markdown summary. Blocking; checks `cancel` between tokens.
+    pub fn summarize(
+        &self,
+        title: &str,
+        transcript: &str,
+        template: Option<&str>,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> anyhow::Result<String> {
+        let transcript = transcript.trim();
+        if transcript.is_empty() {
+            bail!("This meeting has no transcript to summarise.");
+        }
+        let count = |s: &str| self.count_tokens(s);
+        let source = if count(transcript) <= SINGLE_PASS_TOKENS {
+            transcript.to_string()
+        } else {
+            let chunks = split_by_tokens(transcript, CHUNK_TOKENS, &count);
+            let total = chunks.len() as u32;
+            let mut notes = Vec::new();
+            for (i, chunk) in chunks.iter().enumerate() {
+                on_progress(Progress { stage: "reading".into(), done: i as u32, total });
+                let prompt = notes_prompt(title, chunk, i + 1, chunks.len());
+                notes.push(format!("Part {}:\n{}", i + 1, self.generate(&prompt, NOTES_MAX_TOKENS, cancel)?));
+            }
+            on_progress(Progress { stage: "reading".into(), done: total, total });
+            let mut joined = notes.join("\n\n");
+            // Very long meetings: condense the notes again until they fit one final pass.
+            let mut rounds = 0;
+            while count(&joined) > SINGLE_PASS_TOKENS && rounds < 3 {
+                rounds += 1;
+                let parts = split_by_tokens(&joined, CHUNK_TOKENS, &count);
+                let n = parts.len();
+                let mut condensed = Vec::new();
+                for (i, p) in parts.iter().enumerate() {
+                    condensed.push(self.generate(&notes_prompt(title, p, i + 1, n), NOTES_MAX_TOKENS, cancel)?);
+                }
+                joined = condensed.join("\n\n");
+            }
+            joined
+        };
+        on_progress(Progress { stage: "writing".into(), done: 0, total: 1 });
+        let out = self.generate(&summary_prompt(title, &source, templates::by_id(template)), MAX_NEW_TOKENS, cancel)?;
+        on_progress(Progress { stage: "writing".into(), done: 1, total: 1 });
+        Ok(out)
+    }
+
+    /// llama.cpp's built-in (non-Jinja) template formatter doesn't know Gemma 4's markers, so fall
+    /// back to Gemma 4's documented turn format (`<|turn>role\n…<turn|>`) when it fails.
+    fn format_prompt(&self, user_text: &str) -> anyhow::Result<String> {
+        let templated = self.model.chat_template(None).ok().and_then(|t| {
+            let msg = LlamaChatMessage::new("user".into(), user_text.into()).ok()?;
+            self.model.apply_chat_template(&t, &[msg], true).ok()
+        });
+        Ok(templated.unwrap_or_else(|| gemma4_prompt(user_text)))
+    }
+
+    fn count_tokens(&self, text: &str) -> usize {
+        self.model.vocab().tokenize(text.as_bytes(), false, false).len()
+    }
+
+    fn generate(&self, user_text: &str, max_new: usize, cancel: &AtomicBool) -> anyhow::Result<String> {
+        let prompt = self.format_prompt(user_text)?;
+        let vocab = self.model.vocab();
+        // The template usually starts with <bos>; only add it ourselves if it doesn't.
+        let add_bos = !prompt.starts_with("<bos>");
+        let tokens = vocab.tokenize(prompt.as_bytes(), add_bos, true);
+        if tokens.len() + max_new > N_CTX as usize {
+            bail!("This part of the transcript is too long for the summary model ({} tokens).", tokens.len());
+        }
+
+        let params = LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(N_CTX))
+            .with_n_batch(N_BATCH as u32)
+            .with_n_ubatch(128)
+            .with_n_threads(self.threads)
+            .with_n_threads_batch(self.threads);
+        let mut ctx = self
+            .model
+            .new_context(backend()?, params)
+            .context("Not enough memory to run the summary model")?;
+
+        let mut batch = LlamaBatch::new(N_BATCH, 1);
+        let last = tokens.len() - 1;
+        for (c, chunk) in tokens.chunks(N_BATCH).enumerate() {
+            batch.clear();
+            for (j, &t) in chunk.iter().enumerate() {
+                let pos = c * N_BATCH + j;
+                batch.add(t, pos as i32, &[0], pos == last)?;
+            }
+            ctx.decode(&mut batch).context("The summary model failed while reading")?;
+            if cancel.load(Ordering::Relaxed) {
+                bail!("Summary cancelled.");
+            }
+        }
+
+        let mut sampler = LlamaSampler::chain_simple([
+            LlamaSampler::top_k(40),
+            LlamaSampler::top_p(0.9, 1),
+            LlamaSampler::temp(0.3),
+            LlamaSampler::dist(42),
+        ]);
+        let mut out = Vec::new();
+        let mut pos = tokens.len() as i32;
+        let mut logits_idx = batch.n_tokens() - 1;
+        for _ in 0..max_new {
+            if cancel.load(Ordering::Relaxed) {
+                bail!("Summary cancelled.");
+            }
+            let tok = sampler.sample(&ctx, logits_idx);
+            if vocab.is_eog(tok) {
+                break;
+            }
+            out.push(tok);
+            batch.clear();
+            batch.add(tok, pos, &[0], true)?;
+            ctx.decode(&mut batch).context("The summary model failed while writing")?;
+            pos += 1;
+            logits_idx = 0;
+        }
+        let text = String::from_utf8_lossy(&vocab.detokenize(&out, true, false)).into_owned();
+        Ok(clean_output(&text))
+    }
+}
+
+const RULES: &str = "You write minutes for meetings in Australian schools. Use Australian English. \
+Only use facts stated in the transcript; never invent names, dates or decisions. Keep people's names \
+exactly as written in the transcript. If a section has nothing, write \"Not discussed.\"";
+
+fn summary_prompt(title: &str, source: &str, template: &templates::Template) -> String {
+    let note = if template.note.is_empty() { String::new() } else { format!("{}\n", template.note) };
+    format!(
+        "{RULES}\n{note}\nThis is a {kind}. Write the minutes for the meeting \"{title}\" from the material below, \
+in Markdown with exactly these sections:\n{sections}\n\
+Material (transcript lines are \"[mm:ss] speaker: text\"):\n---\n{source}\n---",
+        kind = template.name.to_lowercase(),
+        sections = template.sections_prompt(),
+    )
+}
+
+fn notes_prompt(title: &str, chunk: &str, part: usize, parts: usize) -> String {
+    format!(
+        "{RULES}\n\nThis is part {part} of {parts} of the transcript of the meeting \"{title}\". Write short \
+factual notes (bullets) of what was said: topics, decisions, action items with who and when, open \
+questions. No introduction.\n---\n{chunk}\n---"
+    )
+}
+
+fn gemma4_prompt(user_text: &str) -> String {
+    format!("<bos><|turn>user\n{user_text}<turn|>\n<|turn>model\n")
+}
+
+/// Removes a "thinking" section if the model wrote one, and trims.
+fn clean_output(text: &str) -> String {
+    let mut t = text;
+    for end in ["</think>", "<channel|>"] {
+        if let Some(i) = t.rfind(end) {
+            t = &t[i + end.len()..];
+        }
+    }
+    t.trim().to_string()
+}
+
+/// Splits on line boundaries into pieces of at most `max_tokens` (a single over-long line is its own piece).
+fn split_by_tokens(text: &str, max_tokens: usize, count: &dyn Fn(&str) -> usize) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut cur = String::new();
+    let mut cur_tokens = 0;
+    // Break over-long lines into word groups first, so no single piece can exceed the budget.
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if count(line) < max_tokens {
+            lines.push(line.to_string());
+            continue;
+        }
+        let mut piece = String::new();
+        for word in line.split_whitespace() {
+            if !piece.is_empty() && count(&piece) + count(word) + 1 >= max_tokens {
+                lines.push(std::mem::take(&mut piece));
+            }
+            if !piece.is_empty() {
+                piece.push(' ');
+            }
+            piece.push_str(word);
+        }
+        if !piece.is_empty() {
+            lines.push(piece);
+        }
+    }
+    for line in &lines {
+        let line = line.as_str();
+        let n = count(line) + 1;
+        if cur_tokens + n > max_tokens && !cur.is_empty() {
+            chunks.push(std::mem::take(&mut cur));
+            cur_tokens = 0;
+        }
+        cur.push_str(line);
+        cur.push('\n');
+        cur_tokens += n;
+    }
+    if !cur.trim().is_empty() {
+        chunks.push(cur);
+    }
+    chunks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_on_lines_within_budget() {
+        let text = (0..10).map(|i| format!("[00:{i:02}] word word word")).collect::<Vec<_>>().join("\n");
+        let count = |s: &str| s.split_whitespace().count();
+        let chunks = split_by_tokens(&text, 10, &count); // each line = 4 words + 1
+        assert_eq!(chunks.len(), 5);
+        assert!(chunks.iter().all(|c| c.lines().count() == 2));
+        assert_eq!(chunks.concat().lines().count(), 10);
+    }
+
+    #[test]
+    fn strips_thinking() {
+        assert_eq!(clean_output("<think>hmm</think>\n## Overview\nHi"), "## Overview\nHi");
+        assert_eq!(clean_output("  ## Overview  "), "## Overview");
+    }
+
+    #[test]
+    fn summarizer_is_send_sync() {
+        fn check<T: Send + Sync>() {}
+        check::<Summarizer>();
+    }
+
+    /// Needs the model: SA_SUMMARY_MODEL=<path to gguf>, SA_TRANSCRIPT=<txt file>.
+    #[test]
+    #[ignore]
+    fn integration_summarize() {
+        let model = std::env::var("SA_SUMMARY_MODEL").expect("SA_SUMMARY_MODEL");
+        let text = std::fs::read_to_string(std::env::var("SA_TRANSCRIPT").expect("SA_TRANSCRIPT")).unwrap();
+        let t = std::time::Instant::now();
+        let s = Summarizer::load(Path::new(&model), 4).unwrap();
+        let out = s
+            .summarize("Year 7 staff meeting", &text, None, &AtomicBool::new(false), &mut |p| println!("{p:?}"))
+            .unwrap();
+        println!("--- {:.1}s\n{out}", t.elapsed().as_secs_f32());
+        assert!(out.contains("## Overview"));
+    }
+}
