@@ -83,8 +83,8 @@ fn is_nothing(t: &str) -> bool {
 }
 
 const BODY_RULES: &str = "Use ONLY the notes. Do not add facts, names, dates, numbers or promises that are not in the notes. \
-If the notes do not support a sentence, leave it out. No greeting, no sign-off, no subject line, no markdown, \
-no introduction. Use Australian English. Reply with the email body only.";
+If the notes do not support a line, leave it out. No greeting, no sign-off, no subject line, no headings, no bold, \
+no introduction. Use Australian English.";
 
 fn audience_line(a: Audience, child: Option<&str>) -> String {
     match a {
@@ -106,7 +106,8 @@ The only person you may name is {c}. Never name any other child or adult."
 pub fn draft_prompt(points: &[&str], audience: Audience, child: Option<&str>) -> String {
     let notes: String = points.iter().map(|p| format!("- {}\n", one_line(p))).collect();
     format!(
-        "You write the body of an email from a teacher's meeting notes.\n{}\n{BODY_RULES}\nWrite 3 to 6 short sentences.\nNOTES:\n<<<\n{notes}>>>",
+        "You turn a teacher's meeting notes into the list part of an email.\n{}\n{BODY_RULES}\n\
+Write one short, clear bullet line for each note, starting with \"- \". Reply with the bullet lines only.\nNOTES:\n<<<\n{notes}>>>",
         audience_line(audience, child)
     )
 }
@@ -130,8 +131,53 @@ Reply with the rewritten body only.\nBODY:\n<<<\n{}\n>>>",
     )
 }
 
+/// Prompt for the summary's edit tools (Shorten / More formal / Fix clarity). The model sees only
+/// the minutes, never the transcript, and must keep the "## " headings.
+pub fn summary_tool_prompt(tool: Tool, markdown: &str) -> String {
+    let words = markdown.split_whitespace().count();
+    let task = match tool {
+        Tool::Shorten => format!("Rewrite these meeting minutes in at most {} words. Merge and trim bullet points.", (words * 3 / 5).max(30)),
+        Tool::Formal => "Rewrite these meeting minutes in a more formal register.".to_string(),
+        Tool::Clarity => "Fix grammar, punctuation and unclear wording in these meeting minutes. Do not change the meaning.".to_string(),
+    };
+    format!(
+        "{task}\nKeep every heading line that starts with \"## \" exactly as it is, in the same order. Keep bullet points \
+starting with \"- \". Keep every name, date and number exactly as written. Add nothing new. No introduction. \
+Reply with the minutes only.\nMINUTES:\n<<<\n{}\n>>>",
+        markdown.trim()
+    )
+}
+
+/// The model's rewrite of the minutes, or None if it lost the layout (a heading went missing).
+pub fn check_summary_rewrite(before: &str, after: &str) -> Option<String> {
+    let after = after.trim().trim_start_matches("```markdown").trim_start_matches("```").trim_end_matches("```").trim();
+    let after: String = after.lines().filter(|l| l.trim() != "<<<" && l.trim() != ">>>").collect::<Vec<_>>().join("\n");
+    let headings = |s: &str| s.lines().filter(|l| l.trim_start().starts_with('#')).map(|l| l.trim().trim_start_matches('#').trim().to_lowercase()).collect::<Vec<_>>();
+    let (hb, ha) = (headings(before), headings(&after));
+    if after.trim().is_empty() || hb.iter().any(|h| !ha.contains(h)) {
+        return None;
+    }
+    Some(after.trim().to_string())
+}
+
 fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The line before the list (added in code, not by the model).
+pub fn intro(a: Audience, child: Option<&str>) -> String {
+    match (a, child.map(str::trim).filter(|c| !c.is_empty())) {
+        (Audience::Parent, Some(c)) => format!("Here are the things we discussed about {c}:"),
+        _ => "Here are the things we discussed:".to_string(),
+    }
+}
+
+/// The line after the list.
+pub const CLOSING: &str = "Please let me know if you have any questions.";
+
+/// Intro + the model's bullet lines + closing line.
+pub fn discussed_body(a: Audience, child: Option<&str>, bullets: &str) -> String {
+    format!("{}\n\n{}\n\n{CLOSING}", intro(a, child), bullets.trim())
 }
 
 pub fn greeting(a: Audience) -> &'static str {
@@ -280,6 +326,12 @@ mod tests {
         let pr = draft_prompt(&["Mia moves to the green group"], Audience::Parent, Some("Mia"));
         assert!(pr.contains("- Mia moves to the green group"));
         assert!(pr.contains("The only person you may name is Mia"));
+        assert!(pr.contains("bullet line for each note"));
+        let body = discussed_body(Audience::Parent, Some("Mia"), "- One\n- Two\n");
+        assert_eq!(body, "Here are the things we discussed about Mia:\n\n- One\n- Two\n\nPlease let me know if you have any questions.");
+        assert!(discussed_body(Audience::Colleague, None, "- x").starts_with("Here are the things we discussed:\n"));
+        let (g, b, s) = split(&assemble(greeting(Audience::Parent), &body, SIGN_OFF));
+        assert_eq!((g.as_str(), b.as_str(), s.as_str()), ("Dear Parent/Carer,", body.as_str(), SIGN_OFF));
         assert!(!pr.contains("Ms Lee"));
         let pr = draft_prompt(&["a\nb"], Audience::Leadership, None);
         assert!(pr.contains("- a b\n"), "points are single lines");
@@ -295,6 +347,15 @@ mod tests {
         assert_eq!(clean_body("Text here.\nKind regards, Ms Lee"), "Text here.");
         assert_eq!(clean_body("Text here.\nThanks, the team did well this term."), "Text here.\nThanks, the team did well this term.");
         assert_eq!(clean_body("Thanks to everyone who came, it went well.\nMore."), "Thanks to everyone who came, it went well.\nMore.");
+    }
+
+    #[test]
+    fn summary_rewrite_must_keep_the_headings() {
+        let before = "## Overview\nA.\n\n## Decisions\n- B";
+        assert!(summary_tool_prompt(Tool::Clarity, before).contains("MINUTES:\n<<<\n## Overview"));
+        assert_eq!(check_summary_rewrite(before, "```markdown\n## Overview\nA!\n## Decisions\n- B\n```").as_deref(), Some("## Overview\nA!\n## Decisions\n- B"));
+        assert_eq!(check_summary_rewrite(before, "## Overview\nOnly one section"), None);
+        assert_eq!(check_summary_rewrite(before, "  "), None);
     }
 
     #[test]

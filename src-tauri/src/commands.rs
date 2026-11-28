@@ -775,11 +775,12 @@ pub async fn draft_email(
     }
     let child = child_name.map(|c| c.trim().chars().take(60).collect::<String>());
     let prompt = email::draft_prompt(&chosen.iter().map(String::as_str).collect::<Vec<_>>(), audience, child.as_deref());
-    let body = with_model(&state, move |m, cancel| m.write(&prompt, EMAIL_MAX_TOKENS, EMAIL_TEMPERATURE, cancel)).await?;
-    let body = email::clean_body(&body);
-    if body.is_empty() {
+    let bullets = with_model(&state, move |m, cancel| m.write(&prompt, EMAIL_MAX_TOKENS, EMAIL_TEMPERATURE, cancel)).await?;
+    let bullets = email::clean_body(&bullets);
+    if bullets.is_empty() {
         return Err("The model didn't write anything useful. Try again or tick different points.".into());
     }
+    let body = email::discussed_body(audience, child.as_deref(), &bullets);
     Ok(email::assemble(email::greeting(audience), &body, email::SIGN_OFF))
 }
 
@@ -799,4 +800,70 @@ pub async fn rewrite_email(state: State<'_, AppState>, draft: String, tool: sa_s
         return Err("The model didn't return a rewrite. Your draft is unchanged.".into());
     }
     Ok(email::assemble(&greeting, &out, &sign_off))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Editing the minutes: save, AI tools (model sees only the minutes), fix a misheard name
+// ---------------------------------------------------------------------------------------------
+
+const SUMMARY_MAX_CHARS: usize = 60_000;
+
+/// Saves the teacher's edited minutes.
+#[tauri::command(async)]
+pub fn save_summary_text(state: State<'_, AppState>, id: String, markdown: String) -> Result<(), String> {
+    let md = markdown.trim();
+    if md.is_empty() {
+        return Err("The summary can't be empty. Use Rewrite summary to start again.".into());
+    }
+    if md.chars().count() > SUMMARY_MAX_CHARS {
+        return Err("The summary is too long to save.".into());
+    }
+    state.store.get_meeting(&id).map_err(err)?.ok_or("That meeting no longer exists.")?;
+    state.store.save_summary(&id, md, "edited").map_err(err)
+}
+
+/// Shorten / More formal / Fix clarity on the (unsaved) minutes text. Returns the new text; the
+/// teacher saves it. Refused if the model dropped a section.
+#[tauri::command]
+pub async fn rewrite_summary(state: State<'_, AppState>, markdown: String, tool: sa_summary::email::Tool) -> Result<String, String> {
+    use sa_summary::email;
+    if markdown.trim().is_empty() {
+        return Err("There is no summary text to rewrite.".into());
+    }
+    let prompt = email::summary_tool_prompt(tool, &markdown);
+    let before = markdown.clone();
+    let out = with_model(&state, move |m, cancel| m.write(&prompt, 900, EMAIL_TEMPERATURE, cancel)).await?;
+    email::check_summary_rewrite(&before, &out)
+        .ok_or_else(|| "The model didn't keep all the sections, so your summary is unchanged. Try again or edit it by hand.".into())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FixedName {
+    summary: Option<String>,
+    segments: Vec<SegmentRow>,
+    summary_changed: bool,
+    lines_changed: usize,
+}
+
+/// Replaces a misheard name ("Leam" → "Liam") in the minutes and, if asked, the transcript.
+#[tauri::command(async)]
+pub fn fix_name(state: State<'_, AppState>, id: String, wrong: String, right: String, in_transcript: bool) -> Result<FixedName, String> {
+    if state.session.lock().unwrap().as_ref().is_some_and(|s| s.meeting.id == id) {
+        return Err("Fix names after the recording has stopped.".into());
+    }
+    let (wrong, right) = (wrong.trim(), right.trim());
+    if wrong.is_empty() || right.is_empty() {
+        return Err("Type both the wrong spelling and the right one.".into());
+    }
+    if wrong.chars().count() > 80 || right.chars().count() > 80 {
+        return Err("That's too long for a name.".into());
+    }
+    let (summary_changed, lines_changed) = state.store.replace_text(&id, wrong, right, in_transcript).map_err(err)?;
+    Ok(FixedName {
+        summary: state.store.summary(&id).map_err(err)?,
+        segments: state.store.segments(&id).map_err(err)?,
+        summary_changed,
+        lines_changed,
+    })
 }

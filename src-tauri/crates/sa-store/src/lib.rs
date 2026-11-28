@@ -365,6 +365,33 @@ impl Store {
         Ok(())
     }
 
+    /// Replaces `find` with `replace` (exact, case-sensitive) in the meeting's minutes and, if
+    /// `transcript`, in its transcript lines too. Returns (minutes changed, transcript lines changed).
+    pub fn replace_text(&self, meeting_id: &str, find: &str, replace: &str, transcript: bool) -> anyhow::Result<(bool, usize)> {
+        if find.trim().is_empty() {
+            bail!("Type the word to replace.");
+        }
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let md: Option<String> =
+            tx.query_row("SELECT markdown FROM summaries WHERE meeting_id = ?1", [meeting_id], |r| r.get(0)).optional()?;
+        let mut changed = false;
+        if let Some(md) = md.filter(|m| m.contains(find)) {
+            tx.execute("UPDATE summaries SET markdown = ?1 WHERE meeting_id = ?2", params![md.replace(find, replace), meeting_id])?;
+            changed = true;
+        }
+        let lines = if transcript {
+            tx.execute(
+                "UPDATE segments SET text = replace(text, ?2, ?3) WHERE meeting_id = ?1 AND instr(text, ?2) > 0",
+                params![meeting_id, find, replace],
+            )?
+        } else {
+            0
+        };
+        tx.commit()?;
+        Ok((changed, lines))
+    }
+
     pub fn summary(&self, meeting_id: &str) -> anyhow::Result<Option<String>> {
         Ok(self
             .lock()
@@ -600,6 +627,22 @@ mod tests {
         s.checkpoint();
         let sd: i64 = s.lock().query_row("PRAGMA secure_delete", [], |r| r.get(0)).unwrap();
         assert_eq!(sd, 1);
+    }
+
+    #[test]
+    fn replace_text_in_minutes_and_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("t.db")).unwrap();
+        let m = s.create_meeting("A", "a.wav").unwrap();
+        s.add_segment(&m.id, 0, 1, "Leam read well", None).unwrap();
+        s.add_segment(&m.id, 1, 2, "no name here", None).unwrap();
+        s.save_summary(&m.id, "## Overview\nLeam and Leam's mum", "g").unwrap();
+        assert_eq!(s.replace_text(&m.id, "Leam", "Liam", false).unwrap(), (true, 0));
+        assert_eq!(s.summary(&m.id).unwrap().as_deref(), Some("## Overview\nLiam and Liam's mum"));
+        assert_eq!(s.segments(&m.id).unwrap()[0].text, "Leam read well", "transcript untouched when not asked");
+        assert_eq!(s.replace_text(&m.id, "Leam", "Liam", true).unwrap(), (false, 1));
+        assert_eq!(s.segments(&m.id).unwrap()[0].text, "Liam read well");
+        assert!(s.replace_text(&m.id, " ", "x", true).is_err());
     }
 
     #[test]
