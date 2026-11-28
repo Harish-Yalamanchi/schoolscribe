@@ -85,6 +85,7 @@ impl Session {
             Ok(c) => c,
             Err(e) => {
                 let _ = store.delete_meeting(&meeting.id);
+                let _ = crate::retention::purge(&store, recordings_dir);
                 return Err(e.context("Could not start the microphone"));
             }
         };

@@ -1,0 +1,15 @@
+{
+  "provider": "openrouter",
+  "panelists": [
+    { "name": "GPT", "model": "openai/gpt-6.2-sol-pro", "role": "Windows audio + Rust systems engineer (WASAPI, COM, windows-rs 0.62). Judge the detector, deletion and consent-enforcement designs against documented Win32 behaviour." },
+    { "name": "Gemini", "model": "google/gemini-4-hydrogen", "role": "Privacy and teacher-UX reviewer (schools, parents, consent, data minimisation). Judge the notice screen, email drafting and name check." },
+    { "name": "Grok", "model": "x-ai/grok-4.20", "role": "Adversarial edge-case finder. Find concrete failure scenarios (inputs/state -> wrong result) in every design; no generic advice." },
+    { "name": "DeepSeek", "model": "deepseek/deepseek-v4.1-flash-1017", "role": "Small local LLM prompt engineer (Gemma 4 E2B, 2B effective params, CPU). Design prompts and output formats a 2B model follows reliably." }
+  ],
+  "moderatorModel": "deepseek/deepseek-v4.1-flash-1017",
+  "guidance": "Be concrete and specific to the design in the brief. Max 450 words per answer. Use numbered points. Say 'agree' briefly where the design is right and spend your words on what is wrong, missing or risky, each with a concrete fix. No pricing, market or timeline talk. Don't invent APIs: if unsure an API exists or behaves a certain way, say so.",
+  "maxTokens": 2600,
+  "moderatorMaxTokens": 1200,
+  "reasoningEffort": "low",
+  "history": "last"
+}

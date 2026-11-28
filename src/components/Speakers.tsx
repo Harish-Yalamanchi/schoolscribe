@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { Check, Pencil, Users } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Pencil, Play, Square, Users } from "lucide-react";
+import { appList, useMicStatus } from "../lib/mic";
 import { api, type SegmentRow } from "../api";
 import { Button, Card } from "./ui";
 import { useToast } from "./Toast";
@@ -35,12 +36,49 @@ export function SpeakersPanel({
   meetingId,
   segments,
   onSegments,
+  hasAudio,
 }: {
   meetingId: string;
   segments: SegmentRow[];
   onSegments: (s: SegmentRow[]) => void;
+  hasAudio: boolean;
 }) {
   const toast = useToast();
+  const mic = useMicStatus();
+  const [playing, setPlaying] = useState<string | null>(null);
+  const audio = useRef<HTMLAudioElement | null>(null);
+  const url = useRef<string | null>(null);
+  // Bumped on every stop/start/unmount, so a clip that arrives late is dropped, not played.
+  const seq = useRef(0);
+  const stopClip = () => {
+    seq.current++;
+    audio.current?.pause();
+    audio.current = null;
+    if (url.current) URL.revokeObjectURL(url.current);
+    url.current = null;
+    setPlaying(null);
+  };
+  // Never leave a clip (pupils' voices) in memory after leaving the page.
+  useEffect(() => stopClip, []);
+  const play = async (name: string) => {
+    if (playing === name) return stopClip();
+    stopClip();
+    const mine = seq.current;
+    setPlaying(name);
+    try {
+      const bytes = await api.speakerClip(meetingId, name);
+      if (seq.current !== mine) return; // stopped, switched speaker or left the page meanwhile
+      url.current = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+      const a = new Audio(url.current);
+      audio.current = a;
+      a.onended = stopClip;
+      await a.play();
+    } catch (e) {
+      if (seq.current !== mine) return;
+      stopClip();
+      toast.error(errorMessage(e, "Couldn't play this speaker."));
+    }
+  };
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -50,6 +88,14 @@ export function SpeakersPanel({
   const hasUnsplitOthers = segments.some((s) => !s.speaker || s.speaker === "Others");
 
   const identify = async () => {
+    if (
+      mic.state === "in-use" &&
+      !window.confirm(
+        `${appList(mic.apps)} is using the microphone, so you may be in a call. Identifying speakers keeps the processor busy for a minute or so. Run it now anyway?`,
+      )
+    ) {
+      return;
+    }
     setBusy(true);
     try {
       onSegments(await api.identifySpeakers(meetingId));
@@ -79,7 +125,7 @@ export function SpeakersPanel({
     <Card className="mb-5">
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <h2 className="text-sm font-semibold">Speakers</h2>
-        <Button className="ml-auto" onClick={identify} disabled={busy}>
+        <Button className="ml-auto" onClick={identify} disabled={busy || !hasAudio} title={hasAudio ? undefined : "The audio was deleted"}>
           <Users className="size-4" aria-hidden />
           {busy ? "Listening for voices…" : speakers.some((n) => n !== "You" && n !== "Others") ? "Identify again" : "Identify speakers"}
         </Button>
@@ -109,7 +155,17 @@ export function SpeakersPanel({
                 <Check className="size-4 text-muted" aria-hidden />
               </li>
             ) : (
-              <li key={name}>
+              <li key={name} className="inline-flex items-center gap-1">
+                {hasAudio && (
+                  <button
+                    onClick={() => play(name)}
+                    className="rounded-md p-1 text-muted hover:bg-tint hover:text-ink focus-visible:outline-2"
+                    aria-label={playing === name ? `Stop ${name}` : `Play a short clip of ${name}`}
+                    title={playing === name ? "Stop" : "Play a short clip of this voice"}
+                  >
+                    {playing === name ? <Square className="size-3.5" aria-hidden /> : <Play className="size-3.5" aria-hidden />}
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     setEditing(name);

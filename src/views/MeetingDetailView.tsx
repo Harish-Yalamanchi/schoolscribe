@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { ArrowLeft, Copy, FileDown, FolderOpen, Trash2 } from "lucide-react";
-import { api, type Meeting, type SegmentRow } from "../api";
+import { ArrowLeft, Copy, FileDown, FolderOpen, Trash2, VolumeX } from "lucide-react";
+import { api, RETENTION_DAYS, type Meeting, type SegmentRow } from "../api";
+import { EmailCard } from "../components/EmailCard";
 import { Button, Card } from "../components/ui";
 import { useToast } from "../components/Toast";
 import { SpeakerTag, SpeakersPanel } from "../components/Speakers";
 import { SummaryCard } from "../components/SummaryCard";
-import { errorMessage, exportFileName, formatDateTime, formatDuration, formatStamp } from "../lib/format";
+import { deletesOn, errorMessage, exportFileName, formatDateTime, formatDuration, formatStamp } from "../lib/format";
 
 export function MeetingDetailView({ id, onBack, onDeleted, autoSummarize = false }: { id: string; onBack: () => void; onDeleted: () => void; autoSummarize?: boolean }) {
   const toast = useToast();
@@ -14,7 +15,7 @@ export function MeetingDetailView({ id, onBack, onDeleted, autoSummarize = false
   const [segments, setSegments] = useState<SegmentRow[]>([]);
   const [title, setTitle] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<null | "meeting" | "audio">(null);
   const [summary, setSummary] = useState<string | null>(null);
 
   useEffect(() => {
@@ -77,12 +78,28 @@ export function MeetingDetailView({ id, onBack, onDeleted, autoSummarize = false
 
   const remove = async () => {
     try {
-      await api.deleteMeeting(id);
-      toast.success("Meeting deleted.");
+      const r = await api.deleteMeeting(id);
+      if (r.filePending) {
+        toast.error("Meeting deleted. Its audio file is open in another program; SummaryAI will delete it as soon as it can.");
+      } else {
+        toast.success("Meeting and audio deleted.");
+      }
       onDeleted();
     } catch (e) {
-      setConfirming(false);
+      setConfirming(null);
       toast.error(errorMessage(e, "Couldn't delete the meeting."));
+    }
+  };
+
+  const removeAudio = async () => {
+    setConfirming(null);
+    try {
+      const r = await api.deleteAudio(id);
+      if (meeting) setMeeting({ ...meeting, audioPath: "" });
+      if (r.filePending) toast.error("The audio file is open in another program; SummaryAI will delete it as soon as it can.");
+      else toast.success("Audio deleted. The transcript and minutes are kept.");
+    } catch (e) {
+      toast.error(errorMessage(e, "Couldn't delete the audio."));
     }
   };
 
@@ -112,25 +129,39 @@ export function MeetingDetailView({ id, onBack, onDeleted, autoSummarize = false
           <p className="mt-1 px-2 text-sm text-muted">
             {formatDateTime(meeting.startedAt)} · {formatDuration(meeting.durationMs)}
             {meeting.status === "interrupted" && " · Interrupted (the app closed before this meeting was finished)"}
+            {" · "}
+            {deletesOn(meeting.startedAt, RETENTION_DAYS)} (automatic)
+            {meeting.audioPath === "" && " · Audio deleted"}
           </p>
           <div className="my-5 flex flex-wrap gap-2">
             <Button onClick={copy}><Copy className="size-4" aria-hidden />Copy</Button>
             <Button onClick={() => exportAs("txt")}><FileDown className="size-4" aria-hidden />Export .txt</Button>
             <Button onClick={() => exportAs("md")}><FileDown className="size-4" aria-hidden />Export .md</Button>
             <Button onClick={openFolder}><FolderOpen className="size-4" aria-hidden />Open recordings folder</Button>
-            <Button variant="ghost" className="ml-auto !text-danger" onClick={() => setConfirming(true)}>
+            <span className="ml-auto" />
+            {meeting.audioPath !== "" && (
+              <Button variant="ghost" className="!text-danger" onClick={() => setConfirming("audio")}>
+                <VolumeX className="size-4" aria-hidden />Delete audio now
+              </Button>
+            )}
+            <Button variant="ghost" className="!text-danger" onClick={() => setConfirming("meeting")}>
               <Trash2 className="size-4" aria-hidden />Delete
             </Button>
           </div>
           {confirming && (
             <div role="alertdialog" aria-label="Confirm delete" className="mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-danger bg-surface p-4 text-sm">
-              <p className="flex-1">Delete this meeting and its transcript? This can't be undone.</p>
-              <Button onClick={() => setConfirming(false)}>Keep it</Button>
-              <Button variant="danger" onClick={remove}>Delete</Button>
+              <p className="flex-1">
+                {confirming === "meeting"
+                  ? "Delete this meeting, its transcript, minutes and audio recording? This can't be undone."
+                  : "Delete the audio recording now? The transcript and minutes stay; speaker clips and Identify speakers won't work any more. This can't be undone."}
+              </p>
+              <Button onClick={() => setConfirming(null)}>Keep it</Button>
+              <Button variant="danger" onClick={confirming === "meeting" ? remove : removeAudio}>Delete</Button>
             </div>
           )}
-          <SpeakersPanel meetingId={id} segments={segments} onSegments={setSegments} />
+          <SpeakersPanel meetingId={id} segments={segments} onSegments={setSegments} hasAudio={meeting.audioPath !== ""} />
           <SummaryCard meetingId={id} template={meeting.template} summary={summary} hasTranscript={segments.length > 0} onSummary={setSummary} autoStart={autoSummarize && !summary && segments.length > 0} />
+          {summary && <EmailCard key={id} meetingId={id} summary={summary} segments={segments} />}
           <Card>
             <h2 className="mb-3 text-sm font-semibold">Transcript</h2>
             {segments.length === 0 ? (

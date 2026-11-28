@@ -159,6 +159,68 @@ fn cluster(v: &[Vec<f32>], threshold: f32) -> Vec<usize> {
     out
 }
 
+/// Longest clip played by the ▶ button.
+pub const CLIP_MAX_MS: u64 = 6_000;
+
+/// Picks the line that best represents a speaker for a short ▶ clip: among lines of 2–8 s, the
+/// loudest (a quiet or noisy line is useless for recognising a voice); else the longest line.
+/// `loudness(line)` returns the RMS of that line's audio (None if it can't be read).
+pub fn pick_clip_line(lines: &[Line], loudness: &mut dyn FnMut(&Line) -> Option<f32>) -> Option<Line> {
+    let good: Vec<&Line> = lines.iter().filter(|l| (2_000..=8_000).contains(&l.end_ms.saturating_sub(l.start_ms))).collect();
+    let mut best: Option<(Line, f32)> = None;
+    // Look at no more than 30 candidates (the longest ones) to keep it quick.
+    let mut cands = good.clone();
+    cands.sort_by_key(|l| std::cmp::Reverse(l.end_ms.saturating_sub(l.start_ms)));
+    for l in cands.into_iter().take(30) {
+        if let Some(r) = loudness(l) {
+            if r > 0.003 && best.is_none_or(|(_, b)| r > b) {
+                best = Some((*l, r));
+            }
+        }
+    }
+    best.map(|(l, _)| l).or_else(|| lines.iter().max_by_key(|l| l.end_ms.saturating_sub(l.start_ms)).copied())
+}
+
+/// A short WAV (16 kHz mono, 16-bit, ≤ 6 s) of one speaker, cut from the meeting recording, in
+/// memory (nothing is written to disk).
+pub fn speaker_clip(wav: &Path, lines: &[Line]) -> anyhow::Result<Vec<u8>> {
+    let mut r = hound::WavReader::open(wav).with_context(|| "Could not open the recording (it may have been deleted)".to_string())?;
+    let spec = r.spec();
+    if spec.sample_rate as usize != SAMPLE_RATE || spec.channels != 1 || spec.bits_per_sample != 16 {
+        bail!("The recording has an unexpected format");
+    }
+    let total = r.duration() as u64;
+    let read = |r: &mut hound::WavReader<std::io::BufReader<std::fs::File>>, start_ms: u64, end_ms: u64| -> Option<Vec<i16>> {
+        let a = (start_ms * SAMPLE_RATE as u64 / 1000).min(total);
+        let b = (end_ms * SAMPLE_RATE as u64 / 1000).min(total);
+        if b <= a {
+            return None;
+        }
+        r.seek(a as u32).ok()?;
+        Some(r.samples::<i16>().take((b - a) as usize).filter_map(Result::ok).collect())
+    };
+    let line = pick_clip_line(lines, &mut |l| {
+        let s = read(&mut r, l.start_ms, l.end_ms)?;
+        if s.is_empty() {
+            return None;
+        }
+        let sq: f64 = s.iter().map(|&x| (x as f64 / 32768.0).powi(2)).sum();
+        Some((sq / s.len() as f64).sqrt() as f32)
+    })
+    .ok_or_else(|| anyhow!("This speaker has no lines to play."))?;
+    let end = line.end_ms.min(line.start_ms + CLIP_MAX_MS);
+    let samples = read(&mut r, line.start_ms, end).ok_or_else(|| anyhow!("That part of the recording is missing."))?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    {
+        let mut w = hound::WavWriter::new(&mut out, hound::WavSpec { channels: 1, sample_rate: SAMPLE_RATE as u32, bits_per_sample: 16, sample_format: hound::SampleFormat::Int })?;
+        for s in samples {
+            w.write_sample(s)?;
+        }
+        w.finalize()?;
+    }
+    Ok(out.into_inner())
+}
+
 fn read_wav_16k(path: &Path) -> anyhow::Result<Vec<f32>> {
     let mut r = hound::WavReader::open(path).with_context(|| format!("Could not open the recording {}", path.display()))?;
     let spec = r.spec();
@@ -205,6 +267,35 @@ mod tests {
         for (id, n) in &who {
             println!("Speaker {n}: {}", segs[*id as usize].text);
         }
+    }
+
+    #[test]
+    fn clip_prefers_a_loud_mid_length_line() {
+        let l = |id, a, b| Line { id, start_ms: a, end_ms: b };
+        let lines = [l(1, 0, 30_000), l(2, 40_000, 43_000), l(3, 50_000, 55_000), l(4, 60_000, 60_500)];
+        // Line 3 is the loudest of the 2–8 s lines; line 1 is long but excluded; line 4 too short.
+        let mut loud = |x: &Line| Some(if x.id == 3 { 0.2 } else { 0.05 });
+        assert_eq!(pick_clip_line(&lines, &mut loud).unwrap().id, 3);
+        // All candidates silent → fall back to the longest line.
+        let mut silent = |_: &Line| Some(0.0);
+        assert_eq!(pick_clip_line(&lines, &mut silent).unwrap().id, 1);
+        assert!(pick_clip_line(&[], &mut silent).is_none());
+    }
+
+    #[test]
+    fn clip_is_a_short_valid_wav() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("m.wav");
+        let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(&p, spec).unwrap();
+        for i in 0..16_000 * 20 {
+            w.write_sample(((i as f32 * 0.05).sin() * 8000.0) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+        let bytes = speaker_clip(&p, &[Line { id: 1, start_ms: 2_000, end_ms: 12_000 }]).unwrap();
+        let r = hound::WavReader::new(std::io::Cursor::new(bytes)).unwrap();
+        assert_eq!(r.duration(), 16_000 * 6, "capped at 6 s");
+        assert!(speaker_clip(&dir.path().join("gone.wav"), &[Line { id: 1, start_ms: 0, end_ms: 3000 }]).is_err());
     }
 
     #[test]

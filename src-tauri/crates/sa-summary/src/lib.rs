@@ -5,6 +5,7 @@
 //! chunks so the context (and its memory) stays small.
 
 pub mod download;
+pub mod email;
 pub mod templates;
 
 use std::num::NonZeroU32;
@@ -132,7 +133,16 @@ impl Summarizer {
         self.model.vocab().tokenize(text.as_bytes(), false, false).len()
     }
 
+    /// One free-form generation (used by email drafting). Lower temperature = steadier wording.
+    pub fn write(&self, user_text: &str, max_new: usize, temperature: f32, cancel: &AtomicBool) -> anyhow::Result<String> {
+        self.generate_with(user_text, max_new, temperature, cancel)
+    }
+
     fn generate(&self, user_text: &str, max_new: usize, cancel: &AtomicBool) -> anyhow::Result<String> {
+        self.generate_with(user_text, max_new, 0.3, cancel)
+    }
+
+    fn generate_with(&self, user_text: &str, max_new: usize, temperature: f32, cancel: &AtomicBool) -> anyhow::Result<String> {
         let prompt = self.format_prompt(user_text)?;
         let vocab = self.model.vocab();
         // The template usually starts with <bos>; only add it ourselves if it doesn't.
@@ -170,7 +180,7 @@ impl Summarizer {
         let mut sampler = LlamaSampler::chain_simple([
             LlamaSampler::top_k(40),
             LlamaSampler::top_p(0.9, 1),
-            LlamaSampler::temp(0.3),
+            LlamaSampler::temp(temperature),
             LlamaSampler::dist(42),
         ]);
         let mut out = Vec::new();
@@ -301,6 +311,35 @@ mod tests {
     fn summarizer_is_send_sync() {
         fn check<T: Send + Sync>() {}
         check::<Summarizer>();
+    }
+
+    /// Needs the model: SA_SUMMARY_MODEL=<path to gguf>. Prints a parent email and a rewrite.
+    #[test]
+    #[ignore]
+    fn integration_email() {
+        let model = std::env::var("SA_SUMMARY_MODEL").expect("SA_SUMMARY_MODEL");
+        let s = Summarizer::load(Path::new(&model), 4).unwrap();
+        let cancel = AtomicBool::new(false);
+        let points = [
+            "Mia moves to the green reading group from next week",
+            "Mia will bring a reading log home each Friday",
+            "Parents to read with Mia for 15 minutes each night",
+        ];
+        for a in [email::Audience::Parent, email::Audience::Colleague] {
+            let t = std::time::Instant::now();
+            let raw = s.write(&email::draft_prompt(&points, a, Some("Mia")), 350, 0.2, &cancel).unwrap();
+            let body = email::clean_body(&raw);
+            println!("--- {a:?} {:.1}s
+RAW:
+{raw}
+CLEAN:
+{}", t.elapsed().as_secs_f32(), email::assemble(email::greeting(a), &body, email::SIGN_OFF));
+            assert!(!body.is_empty());
+            let t = std::time::Instant::now();
+            let short = s.write(&email::tool_prompt(email::Tool::Shorten, &body), 350, 0.2, &cancel).unwrap();
+            println!("--- shorten {:.1}s
+{}", t.elapsed().as_secs_f32(), email::clean_body(&short));
+        }
     }
 
     /// Needs the model: SA_SUMMARY_MODEL=<path to gguf>, SA_TRANSCRIPT=<txt file>.

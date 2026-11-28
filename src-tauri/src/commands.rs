@@ -32,6 +32,28 @@ pub struct AppState {
     pub summary_model_downloading: AtomicBool,
     pub cancel_summary_download: AtomicBool,
     pub settings: Mutex<crate::settings::Settings>,
+    /// One-use participant-notice confirmation: (token, when issued).
+    pub consent: Mutex<Option<(String, std::time::Instant)>>,
+    /// Latest microphone-activity status (other apps), for the UI.
+    pub mic: Mutex<sa_detect::MicStatus>,
+}
+
+/// How long a "I've told everyone" confirmation is valid for.
+pub const CONSENT_VALID: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Checks and consumes the confirmation. Any attempt uses it up, valid or not.
+pub fn take_consent(
+    slot: &mut Option<(String, std::time::Instant)>,
+    token: &str,
+    now: std::time::Instant,
+) -> Result<(), &'static str> {
+    match slot.take() {
+        Some((t, at)) if t == token && !token.is_empty() && now.saturating_duration_since(at) <= CONSENT_VALID => Ok(()),
+        Some((t, _)) if t == token && !token.is_empty() => {
+            Err("The confirmation is more than 2 minutes old. Please confirm again that you've told everyone.")
+        }
+        _ => Err("Please confirm on the notice screen that you've told everyone before recording."),
+    }
 }
 
 impl AppState {
@@ -113,12 +135,15 @@ pub async fn start_recording(
     mic_name: Option<String>,
     capture_system: bool,
     template: Option<String>,
+    consent_token: String,
 ) -> Result<Meeting, String> {
     {
+        // Reserve the recorder and use up the confirmation together, under the phase lock.
         let mut phase = state.phase.lock().unwrap();
         if *phase != Phase::Idle {
             return Err("A recording is already running.".into());
         }
+        take_consent(&mut state.consent.lock().unwrap(), &consent_token, std::time::Instant::now())?;
         *phase = Phase::Starting;
     }
     emit_state(&app);
@@ -143,7 +168,8 @@ pub async fn start_recording(
             }
             session.meeting.template = Some(t.to_string());
             let meeting = session.meeting.clone();
-            log::info!("recording started: {} (mic: {})", meeting.title, session.mic_name());
+            // No titles in the log: they can contain pupils' names and logs outlive the 21 days.
+            log::info!("recording started (mic: {})", session.mic_name());
             *state.session.lock().unwrap() = Some(session);
             *state.phase.lock().unwrap() = Phase::Active;
             Ok(meeting)
@@ -193,7 +219,7 @@ pub async fn stop_current(app: &AppHandle) -> Result<Meeting, String> {
     *state.phase.lock().unwrap() = Phase::Idle;
     emit_state(app);
     if let Ok(m) = &result {
-        log::info!("recording stopped: {} ({} ms)", m.title, m.duration_ms.unwrap_or(0));
+        log::info!("recording stopped ({} ms)", m.duration_ms.unwrap_or(0));
     }
     result
 }
@@ -233,25 +259,62 @@ pub fn rename_meeting(state: State<'_, AppState>, id: String, title: String) -> 
     state.store.rename_meeting(&id, &title).map_err(err)
 }
 
-#[tauri::command(async)]
-pub fn delete_meeting(state: State<'_, AppState>, id: String) -> Result<(), String> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteOutcome {
+    /// The audio file couldn't be deleted yet (e.g. open in another program); it stays queued.
+    file_pending: bool,
+}
+
+fn refuse_if_recording(state: &AppState, id: &str) -> Result<(), String> {
     if let Some(s) = state.session.lock().unwrap().as_ref() {
         if s.meeting.id == id {
             return Err("Stop the recording before deleting this meeting.".into());
         }
     }
-    if let Some(audio) = state.store.delete_meeting(&id).map_err(err)? {
-        let path = PathBuf::from(audio);
-        // Only delete files inside our recordings folder.
-        if path.starts_with(&state.recordings_dir) {
-            if let Err(e) = std::fs::remove_file(&path) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!("could not delete {}: {e}", path.display());
-                }
-            }
-        }
+    // Also covers a recording that is still starting (row exists, session not stored yet).
+    if state.store.get_meeting(id).map_err(err)?.is_some_and(|m| m.status == "recording") {
+        return Err("Stop the recording before deleting this meeting.".into());
     }
     Ok(())
+}
+
+/// Deletes the meeting and its audio file (queued first, so a crash can't forget the file).
+#[tauri::command(async)]
+pub fn delete_meeting(state: State<'_, AppState>, id: String) -> Result<DeleteOutcome, String> {
+    refuse_if_recording(&state, &id)?;
+    let path = state.store.delete_meeting(&id).map_err(err)?.unwrap_or_default();
+    crate::retention::purge(&state.store, &state.recordings_dir).map_err(err)?;
+    state.store.checkpoint();
+    Ok(DeleteOutcome { file_pending: crate::retention::still_pending(&state.store, &path).map_err(err)? })
+}
+
+/// Deletes only the audio of a meeting; the transcript and minutes stay.
+#[tauri::command(async)]
+pub fn delete_audio(state: State<'_, AppState>, id: String) -> Result<DeleteOutcome, String> {
+    refuse_if_recording(&state, &id)?;
+    let path = state.store.delete_audio(&id).map_err(err)?.unwrap_or_default();
+    crate::retention::purge(&state.store, &state.recordings_dir).map_err(err)?;
+    state.store.checkpoint();
+    Ok(DeleteOutcome { file_pending: crate::retention::still_pending(&state.store, &path).map_err(err)? })
+}
+
+/// Recordings that are due for deletion but couldn't be deleted yet (shown in Settings).
+#[tauri::command(async)]
+pub fn deletion_problems(state: State<'_, AppState>) -> Result<Vec<sa_store::PendingDeletion>, String> {
+    if let Err(e) = crate::retention::purge(&state.store, &state.recordings_dir) {
+        log::warn!("retry of queued deletions failed: {e:#}");
+    }
+    Ok(state.store.pending_deletions().map_err(err)?.into_iter().filter(|p| p.attempts > 0).collect())
+}
+
+/// The teacher ticked "I have told everyone": returns a one-use token for `start_recording`
+/// (valid for 2 minutes).
+#[tauri::command]
+pub fn confirm_participants_told(state: State<'_, AppState>) -> String {
+    let token = uuid::Uuid::new_v4().to_string();
+    *state.consent.lock().unwrap() = Some((token.clone(), std::time::Instant::now()));
+    token
 }
 
 fn render(state: &AppState, id: &str, format: ExportFormat) -> Result<String, String> {
@@ -454,6 +517,27 @@ async fn identify_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<V
     state.store.segments(id).map_err(err)
 }
 
+/// A ≤ 6 s WAV of one speaker's voice for the ▶ button (in memory, raw bytes to the UI).
+#[tauri::command(async)]
+pub fn speaker_clip(state: State<'_, AppState>, id: String, speaker: String) -> Result<tauri::ipc::Response, String> {
+    let meeting = state.store.get_meeting(&id).map_err(err)?.ok_or("That meeting no longer exists.")?;
+    if meeting.audio_path.is_empty() {
+        return Err("The audio of this meeting was deleted, so there is nothing to play.".into());
+    }
+    // Only ever read the app's own recording file.
+    crate::retention::check_shape(&state.recordings_dir, std::path::Path::new(&meeting.audio_path))?;
+    let lines: Vec<sa_stt::speakers::Line> = state
+        .store
+        .segments(&id)
+        .map_err(err)?
+        .iter()
+        .filter(|s| s.speaker.as_deref() == Some(speaker.as_str()))
+        .map(|s| sa_stt::speakers::Line { id: s.id, start_ms: s.start_ms, end_ms: s.end_ms })
+        .collect();
+    let bytes = sa_stt::speakers::speaker_clip(std::path::Path::new(&meeting.audio_path), &lines).map_err(err)?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 #[tauri::command(async)]
 pub fn rename_speaker(state: State<'_, AppState>, id: String, old: String, new: String) -> Result<(), String> {
     state.store.rename_speaker(&id, &old, &new).map_err(err)
@@ -473,10 +557,6 @@ pub fn save_settings(state: State<'_, AppState>, settings: crate::settings::Sett
     let s = settings.validated();
     crate::settings::save(&state.app_data, &s).map_err(err)?;
     *state.settings.lock().unwrap() = s.clone();
-    let (audio, meetings) = crate::settings::apply_retention(&state.store, &state.recordings_dir, &s);
-    if audio + meetings > 0 {
-        log::info!("settings saved; retention removed {audio} recording(s), {meetings} meeting(s)");
-    }
     Ok(s)
 }
 
@@ -586,4 +666,132 @@ pub fn list_templates() -> Vec<sa_summary::templates::Template> {
 pub fn set_meeting_template(state: State<'_, AppState>, id: String, template: String) -> Result<(), String> {
     let t = sa_summary::templates::by_id(Some(&template)).id;
     state.store.set_template(&id, t).map_err(err)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn consent_is_single_use_and_expires() {
+        let now = Instant::now();
+        let mut slot = Some(("abc".to_string(), now));
+        assert!(take_consent(&mut slot, "abc", now + Duration::from_secs(5)).is_ok());
+        assert!(take_consent(&mut slot, "abc", now + Duration::from_secs(6)).is_err(), "reuse");
+        let mut slot = Some(("abc".to_string(), now));
+        assert!(take_consent(&mut slot, "zzz", now).is_err(), "wrong token");
+        assert!(slot.is_none(), "a wrong guess uses it up too");
+        let mut slot = Some(("abc".to_string(), now));
+        assert!(take_consent(&mut slot, "abc", now + CONSENT_VALID + Duration::from_secs(1)).is_err(), "expired");
+        let mut slot: Option<(String, Instant)> = None;
+        assert!(take_consent(&mut slot, "", now).is_err(), "never confirmed");
+        let mut slot = Some((String::new(), now));
+        assert!(take_consent(&mut slot, "", now).is_err(), "empty token");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Microphone activity (other apps) and email drafting
+// ---------------------------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn mic_activity(state: State<'_, AppState>) -> sa_detect::MicStatus {
+    state.mic.lock().unwrap().clone()
+}
+
+/// The minutes split into points the teacher can tick for an email.
+#[tauri::command(async)]
+pub fn summary_points(state: State<'_, AppState>, id: String) -> Result<Vec<sa_summary::email::Point>, String> {
+    let md = state.store.summary(&id).map_err(err)?.ok_or("Write the summary first; emails are drafted from its points.")?;
+    Ok(sa_summary::email::points(&md))
+}
+
+/// Loads the summary model for one short job, under the same rules as summaries: never while
+/// recording, one model job at a time, enough free RAM, low priority, freed straight after.
+async fn with_model<T: Send + 'static>(
+    state: &AppState,
+    job: impl FnOnce(&sa_summary::Summarizer, &AtomicBool) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    if state.is_recording() {
+        return Err("Emails are drafted after the recording has stopped, so your laptop stays responsive during the meeting.".into());
+    }
+    if state.summarizing.swap(true, Ordering::SeqCst) {
+        return Err("The summary model is busy; please wait for it to finish.".into());
+    }
+    state.cancel_summary.store(false, Ordering::SeqCst);
+    let result = async {
+        if let Some(free) = crate::guard::free_ram_bytes() {
+            if free < crate::guard::MIN_FREE_RAM_FOR_SUMMARY {
+                return Err(format!(
+                    "Not enough free memory right now ({:.1} GB free, about 3 GB needed). Close some apps or tabs and try again.",
+                    free as f64 / 1e9
+                ));
+            }
+        }
+        let model_path = sa_summary::model_path(&state.app_data);
+        let cancel = Arc::clone(&state.cancel_summary);
+        blocking(move || {
+            let _low = crate::guard::BackgroundPriority::new();
+            let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+            let threads = (cores / 2).clamp(1, 4) as i32;
+            let model = sa_summary::Summarizer::load(&model_path, threads)?;
+            let out = job(&model, &cancel);
+            drop(model);
+            out
+        })
+        .await
+    }
+    .await;
+    state.summarizing.store(false, Ordering::SeqCst);
+    result
+}
+
+const EMAIL_MAX_TOKENS: usize = 350;
+const EMAIL_TEMPERATURE: f32 = 0.2;
+
+/// Drafts an email from the ticked points only. The model never sees the transcript.
+#[tauri::command]
+pub async fn draft_email(
+    state: State<'_, AppState>,
+    id: String,
+    point_ids: Vec<usize>,
+    audience: sa_summary::email::Audience,
+    child_name: Option<String>,
+) -> Result<String, String> {
+    use sa_summary::email;
+    let md = state.store.summary(&id).map_err(err)?.ok_or("Write the summary first.")?;
+    let all = email::points(&md);
+    let chosen: Vec<String> = all.iter().filter(|p| point_ids.contains(&p.id)).map(|p| p.text.clone()).collect();
+    if chosen.is_empty() {
+        return Err("Tick at least one point for the email.".into());
+    }
+    if audience == email::Audience::Parent && child_name.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        return Err("Type the child's first name for a parent/carer email.".into());
+    }
+    let child = child_name.map(|c| c.trim().chars().take(60).collect::<String>());
+    let prompt = email::draft_prompt(&chosen.iter().map(String::as_str).collect::<Vec<_>>(), audience, child.as_deref());
+    let body = with_model(&state, move |m, cancel| m.write(&prompt, EMAIL_MAX_TOKENS, EMAIL_TEMPERATURE, cancel)).await?;
+    let body = email::clean_body(&body);
+    if body.is_empty() {
+        return Err("The model didn't write anything useful. Try again or tick different points.".into());
+    }
+    Ok(email::assemble(email::greeting(audience), &body, email::SIGN_OFF))
+}
+
+/// Shorten / More formal / Fix clarity. Only the body of the current draft is sent to the model;
+/// the teacher's greeting and sign-off are kept as they are.
+#[tauri::command]
+pub async fn rewrite_email(state: State<'_, AppState>, draft: String, tool: sa_summary::email::Tool) -> Result<String, String> {
+    use sa_summary::email;
+    let (greeting, body, sign_off) = email::split(&draft);
+    if body.trim().is_empty() {
+        return Err("There is no email text to rewrite.".into());
+    }
+    let prompt = email::tool_prompt(tool, &body);
+    let out = with_model(&state, move |m, cancel| m.write(&prompt, EMAIL_MAX_TOKENS, EMAIL_TEMPERATURE, cancel)).await?;
+    let out = email::clean_body(&out);
+    if out.is_empty() {
+        return Err("The model didn't return a rewrite. Your draft is unchanged.".into());
+    }
+    Ok(email::assemble(&greeting, &out, &sign_off))
 }

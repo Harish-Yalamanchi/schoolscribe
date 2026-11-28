@@ -81,14 +81,47 @@ export interface SummaryProgress {
 }
 
 export interface Settings {
-  deleteAudioAfterDays: number;
-  deleteMeetingsAfterDays: number;
-  consentReminder: boolean;
+  /** The notice read aloud / pasted in the call chat before every recording. */
   consentText: string;
   autoSummary: boolean;
   textSize: number;
   keepAwake: boolean;
+  /** Words always allowed by the parent-email name check (school terms). */
+  nameCheckAllow: string[];
+  /** Offer to record when another app starts using the microphone. */
+  micActivityHints: boolean;
 }
+
+/** Meetings (rows + audio) are deleted automatically this many days after they were recorded. */
+export const RETENTION_DAYS = 21;
+
+export interface DeleteOutcome {
+  /** The audio file couldn't be deleted yet (open in another program); it will be retried. */
+  filePending: boolean;
+}
+
+export interface PendingDeletion {
+  path: string;
+  attempts: number;
+  lastError: string | null;
+}
+
+export interface MicStatus {
+  state: "in-use" | "idle" | "unknown" | "off";
+  apps: string[];
+  reason: string | null;
+}
+
+export type MicHint = { kind: "started"; apps: string[] } | { kind: "ended"; apps: string[] };
+
+export interface SummaryPoint {
+  id: number;
+  section: string;
+  text: string;
+}
+
+export type Audience = "parent" | "colleague" | "leadership";
+export type EmailTool = "shorten" | "formal" | "clarity";
 
 export interface ModelInfo {
   id: "speech" | "summary" | "speaker" | string;
@@ -119,8 +152,15 @@ export const api = {
   modelStatus: () => invoke<ModelStatus>("model_status"),
   downloadModels: () => invoke<void>("download_models"),
 
-  startRecording: (args: { title: string; micName: string | null; captureSystem: boolean; template: string | null }) =>
-    invoke<Meeting>("start_recording", args),
+  /** The teacher confirmed they told everyone; returns a one-use token (valid 2 minutes). */
+  confirmParticipantsTold: () => invoke<string>("confirm_participants_told"),
+  startRecording: (args: {
+    title: string;
+    micName: string | null;
+    captureSystem: boolean;
+    template: string | null;
+    consentToken: string;
+  }) => invoke<Meeting>("start_recording", args),
   pauseRecording: () => invoke<void>("pause_recording"),
   resumeRecording: () => invoke<void>("resume_recording"),
   stopRecording: () => invoke<Meeting>("stop_recording"),
@@ -138,7 +178,16 @@ export const api = {
   identifySpeakers: (id: string) => invoke<SegmentRow[]>("identify_speakers", { id }),
   renameSpeaker: (id: string, old: string, next: string) => invoke<void>("rename_speaker", { id, old, new: next }),
   renameMeeting: (id: string, title: string) => invoke<void>("rename_meeting", { id, title }),
-  deleteMeeting: (id: string) => invoke<void>("delete_meeting", { id }),
+  deleteMeeting: (id: string) => invoke<DeleteOutcome>("delete_meeting", { id }),
+  deleteAudio: (id: string) => invoke<DeleteOutcome>("delete_audio", { id }),
+  deletionProblems: () => invoke<PendingDeletion[]>("deletion_problems"),
+  micActivity: () => invoke<MicStatus>("mic_activity"),
+  /** A short WAV of one speaker (raw bytes). */
+  speakerClip: (id: string, speaker: string) => invoke<ArrayBuffer>("speaker_clip", { id, speaker }),
+  summaryPoints: (id: string) => invoke<SummaryPoint[]>("summary_points", { id }),
+  draftEmail: (id: string, pointIds: number[], audience: Audience, childName: string | null) =>
+    invoke<string>("draft_email", { id, pointIds, audience, childName }),
+  rewriteEmail: (draft: string, tool: EmailTool) => invoke<string>("rewrite_email", { draft, tool }),
   /** Writes the export to `path` (chosen with the dialog plugin's save()). */
   exportMeeting: (id: string, format: "txt" | "md", path: string) =>
     invoke<void>("export_meeting", { id, format, path }),
@@ -161,4 +210,8 @@ export const events = {
     listen<SummaryProgress>("summary-progress", (e) => cb(e.payload)),
   onDownloadProgress: (cb: (p: DownloadProgress) => void): Promise<UnlistenFn> =>
     listen<DownloadProgress>("model-download-progress", (e) => cb(e.payload)),
+  onMicActivity: (cb: (s: MicStatus) => void): Promise<UnlistenFn> => listen<MicStatus>("mic-activity", (e) => cb(e.payload)),
+  onMicHint: (cb: (h: MicHint) => void): Promise<UnlistenFn> => listen<MicHint>("mic-hint", (e) => cb(e.payload)),
+  /** Automatic deletion removed meetings. */
+  onMeetingsChanged: (cb: () => void): Promise<UnlistenFn> => listen("meetings-changed", () => cb()),
 };

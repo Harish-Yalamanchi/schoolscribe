@@ -1,0 +1,10 @@
+{
+  "provider": "openrouter",
+  "panelists": [ { "name": "Reviewer", "model": "google/gemini-4-carbon", "role": "Security and privacy reviewer: data leaving the laptop, pupil data leaking into emails/logs/clipboard, deletion that could remove the wrong file or keep data past 21 days, consent bypass, Tauri IPC/CSP." } ],
+  "moderatorModel": "deepseek/deepseek-v4.1-flash-1017",
+  "guidance": "You are reviewing real code (attached, with line numbers). Report only real defects you can point to in the attached code: for each give file:line, severity (P0 = data loss/privacy/consent failure, P1 = wrong behaviour, P2 = minor), a concrete failure scenario (input/state -> wrong result) and a fix. Quote the line. No style nits, no generic advice, no praise. If you are not sure an API behaves a certain way, say so. Max 900 words, at most 12 findings, most severe first.",
+  "maxTokens": 4000,
+  "moderatorMaxTokens": 800,
+  "reasoningEffort": "low",
+  "history": "last"
+}

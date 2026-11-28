@@ -22,3 +22,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# compiled TS unit tests
+.tstest
+
+# round-table state files (large, contain the context sent)
+docs/roundtable/research.json
+docs/roundtable/review*.json

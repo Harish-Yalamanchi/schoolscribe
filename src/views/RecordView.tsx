@@ -9,6 +9,8 @@ import { useRecording } from "../lib/recording";
 import { useToast } from "../components/Toast";
 import { SpeakerTag } from "../components/Speakers";
 import { useSettings } from "../lib/settings";
+import { NoticeScreen } from "../components/NoticeScreen";
+import { errorMessage } from "../lib/format";
 
 function micLabel(d: DeviceInfo): string {
   let s = d.name;
@@ -26,7 +28,15 @@ function pickDefaultMic(list: DeviceInfo[]): string {
   return pick?.name ?? "";
 }
 
-export function RecordView({ onStop }: { onStop: () => void }) {
+export function RecordView({
+  onStop,
+  wantNotice = false,
+  onNoticeHandled,
+}: {
+  onStop: () => void;
+  wantNotice?: boolean;
+  onNoticeHandled?: () => void;
+}) {
   const models = useModels();
   const toast = useToast();
   const { rec, active, segments, levels, warning, dismissWarning, start, pause, resume, busy } = useRecording();
@@ -38,10 +48,26 @@ export function RecordView({ onStop }: { onStop: () => void }) {
   useEffect(() => {
     api.listTemplates().then(setTemplates).catch(() => setTemplates([]));
   }, []);
-  const [confirmConsent, setConfirmConsent] = useState(false);
-  const begin = () => {
-    setConfirmConsent(false);
-    void start({ title: title.trim(), micName: mic || null, captureSystem: system, template });
+  const [showNotice, setShowNotice] = useState(false);
+  const [starting, setStarting] = useState(false);
+  // Another screen (the "an app is using the microphone" hint) asked to set up a recording.
+  useEffect(() => {
+    if (wantNotice) {
+      setShowNotice(true);
+      onNoticeHandled?.();
+    }
+  }, [wantNotice, onNoticeHandled]);
+  const begin = async () => {
+    setStarting(true);
+    try {
+      const consentToken = await api.confirmParticipantsTold();
+      const ok = await start({ title: title.trim(), micName: mic || null, captureSystem: system, template, consentToken });
+      if (ok) setShowNotice(false);
+    } catch (e) {
+      toast.error(errorMessage(e, "Couldn't start recording."));
+    } finally {
+      setStarting(false);
+    }
   };
   const [mic, setMic] = useState("");
   const [micsLoaded, setMicsLoaded] = useState(false);
@@ -108,6 +134,9 @@ export function RecordView({ onStop }: { onStop: () => void }) {
       <div className="max-w-2xl">
         <PageTitle>Record</PageTitle>
         {warningBanner}
+        {showNotice && settings && (
+          <NoticeScreen script={settings.consentText} busy={starting || busy} onStart={begin} onCancel={() => setShowNotice(false)} />
+        )}
         <Card className="space-y-5">
           <div>
             <label htmlFor="title" className="mb-1.5 block text-sm font-medium">Meeting title</label>
@@ -163,28 +192,18 @@ export function RecordView({ onStop }: { onStop: () => void }) {
               <span className="block text-xs text-muted">Also records what you hear from other people on the call.</span>
             </span>
           </label>
-          {confirmConsent ? (
-            <div role="alertdialog" aria-label="Before you record" className="space-y-3 rounded-lg border border-primary p-4">
-              <p className="text-sm font-medium">{settings?.consentText}</p>
-              <div className="flex gap-2">
-                <Button onClick={() => setConfirmConsent(false)}>Cancel</Button>
-                <Button variant="primary" className="flex-1" onClick={begin}>
-                  <Mic className="size-4" aria-hidden />I've told everyone — start recording
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <Button
-              variant="primary"
-              className="w-full !py-4 text-lg"
-              disabled={busy || (mics.length > 0 && !mic)}
-              onClick={() => (settings?.consentReminder ? setConfirmConsent(true) : begin())}
-            >
-              <Mic className="size-6" aria-hidden />
-              Start recording
-            </Button>
-          )}
-          <p className="text-center text-xs text-muted">Let everyone in the meeting know you are recording.</p>
+          <Button
+            variant="primary"
+            className="w-full !py-4 text-lg"
+            disabled={busy || !settings || (mics.length > 0 && !mic)}
+            onClick={() => setShowNotice(true)}
+          >
+            <Mic className="size-6" aria-hidden />
+            Next: tell everyone
+          </Button>
+          <p className="text-center text-xs text-muted">
+            Next you'll see a notice to read out before recording starts. Meetings are deleted automatically after 21 days.
+          </p>
         </Card>
       </div>
     );

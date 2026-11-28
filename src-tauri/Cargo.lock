@@ -4045,6 +4045,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sa-detect"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "windows",
+]
+
+[[package]]
 name = "sa-store"
 version = "0.1.0"
 dependencies = [
@@ -4675,6 +4684,7 @@ dependencies = [
  "crossbeam-channel",
  "log",
  "sa-audio",
+ "sa-detect",
  "sa-store",
  "sa-stt",
  "sa-summary",
@@ -4687,6 +4697,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tempfile",
  "tokio",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 

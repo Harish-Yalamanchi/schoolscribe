@@ -3,15 +3,17 @@
 mod commands;
 mod guard;
 mod labels;
+#[cfg(test)]
+mod privacy_check;
+mod retention;
 mod settings;
 mod session;
 
-use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use commands::{AppState, Phase};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 const APP_TITLE: &str = "SummaryAI";
@@ -23,10 +25,74 @@ pub(crate) fn update_window_title(app: &AppHandle, recording: bool) {
     }
 }
 
-fn recordings_dir() -> PathBuf {
-    // Not Documents/Music/Desktop: Defender Controlled Folder Access blocks unknown apps there.
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    home.join("summaryai-recordings")
+/// Start-up and then hourly: delete meetings older than 21 days and retry queued file deletions.
+/// Runs off the main thread; a failed round is logged and simply tried again next hour.
+fn spawn_retention(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let state = app.state::<AppState>();
+            let store = state.store.clone();
+            let dir = state.recordings_dir.clone();
+            let active = state.session.lock().unwrap().as_ref().map(|s| s.meeting.id.clone());
+            let res = tauri::async_runtime::spawn_blocking(move || retention::run(&store, &dir, active.as_deref())).await;
+            match res {
+                Ok(Ok((removed, _))) if removed > 0 => {
+                    let _ = app.emit("meetings-changed", ());
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => log::error!("retention round failed (will retry): {e:#}"),
+                Err(e) => log::error!("retention task failed (will retry): {e}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+    });
+}
+
+/// Watches which other apps use the microphone (every 3 s, ~10 ms per scan) and emits
+/// "mic-activity" (status) and "mic-hint" (a question for the UI). It never starts or stops a
+/// recording. Turned off in Settings → no scanning at all.
+fn spawn_mic_watch(app: AppHandle) {
+    let spawned = std::thread::Builder::new().name("summaryai-mic-watch".into()).spawn(move || {
+        let mut source = sa_detect::platform_source();
+        let mut tracker = sa_detect::Tracker::default();
+        let mut last: Option<sa_detect::MicStatus> = None;
+        loop {
+            let state = app.state::<AppState>();
+            let enabled = state.settings.lock().unwrap().mic_activity_hints;
+            if enabled {
+                let recording = state.is_recording();
+                let scan = source.scan();
+                if let sa_detect::Scan::Unknown(reason) = &scan {
+                    log::debug!("mic activity scan incomplete: {reason}");
+                }
+                for hint in tracker.update(scan, recording) {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+                    }
+                    let _ = app.emit("mic-hint", hint);
+                }
+                let status = tracker.status();
+                if last.as_ref() != Some(&status) {
+                    if status.state == "unknown" {
+                        log::warn!("can't tell which apps use the microphone: {}", status.reason.as_deref().unwrap_or("?"));
+                    }
+                    *state.mic.lock().unwrap() = status.clone();
+                    let _ = app.emit("mic-activity", status.clone());
+                    last = Some(status);
+                }
+            } else if last.is_some() {
+                tracker = sa_detect::Tracker::default();
+                let off = sa_detect::MicStatus { state: "off", apps: Vec::new(), reason: None };
+                *state.mic.lock().unwrap() = off.clone();
+                let _ = app.emit("mic-activity", off);
+                last = None;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
+    });
+    if let Err(e) = spawned {
+        log::error!("could not start the microphone-activity watch: {e}");
+    }
 }
 
 /// Closes the app only once the recording is safely stopped and saved. A recording that is still
@@ -79,12 +145,13 @@ pub fn run() {
             std::fs::create_dir_all(&app_data)?;
             let store = sa_store::Store::open(&app_data.join("summaryai.db"))?;
             let user_settings = settings::load(&app_data);
-            settings::apply_retention(&store, &recordings_dir(), &user_settings);
             log::info!("SummaryAI {} starting; data in {}", env!("CARGO_PKG_VERSION"), app_data.display());
             app.manage(AppState {
                 store: Arc::new(store),
                 app_data,
-                recordings_dir: recordings_dir(),
+                recordings_dir: retention::recordings_dir(),
+                consent: Mutex::new(None),
+                mic: Mutex::new(sa_detect::MicStatus { state: "unknown", apps: Vec::new(), reason: None }),
                 phase: Mutex::new(Phase::Idle),
                 session: Mutex::new(None),
                 downloading: AtomicBool::new(false),
@@ -94,6 +161,8 @@ pub fn run() {
                 cancel_summary_download: AtomicBool::new(false),
                 settings: Mutex::new(user_settings),
             });
+            spawn_retention(app.handle().clone());
+            spawn_mic_watch(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -131,6 +200,14 @@ pub fn run() {
             commands::get_meeting,
             commands::rename_meeting,
             commands::delete_meeting,
+            commands::delete_audio,
+            commands::deletion_problems,
+            commands::confirm_participants_told,
+            commands::mic_activity,
+            commands::speaker_clip,
+            commands::summary_points,
+            commands::draft_email,
+            commands::rewrite_email,
             commands::export_meeting,
             commands::meeting_text,
             commands::open_recordings_folder,

@@ -48,7 +48,7 @@ pub struct Store {
     conn: Mutex<Connection>,
 }
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const MEETING_COLS: &str = "id, title, started_at, ended_at, duration_ms, audio_path, status, template";
 
@@ -130,6 +130,22 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
         )
         .context("applying database migration v4")?;
     }
+    if version < 5 {
+        // Files queued for deletion, written in the same transaction that deletes the meeting row,
+        // so a crash between "row gone" and "file gone" can never forget the file.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS pending_deletions (
+                 path TEXT PRIMARY KEY,
+                 queued_at TEXT NOT NULL,
+                 attempts INTEGER NOT NULL DEFAULT 0,
+                 last_error TEXT
+             );
+             PRAGMA user_version = 5;
+             COMMIT;",
+        )
+        .context("applying database migration v5")?;
+    }
     Ok(())
 }
 
@@ -148,6 +164,8 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")
             .context("enabling WAL mode")?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        // Deleted rows are overwritten with zeros instead of lingering in free pages.
+        conn.pragma_update(None, "secure_delete", true)?;
         migrate(&conn)?;
 
         let recovered = conn.execute(
@@ -362,17 +380,101 @@ impl Store {
             .map_err(|e| anyhow!(e))
     }
 
-    /// Deletes the meeting and its segments; returns its audio path so the caller can delete the file.
+    /// Deletes the meeting (segments and summary cascade) and, in the same transaction, queues its
+    /// audio file in `pending_deletions`. Returns the audio path ("" if it was already removed).
+    /// The caller then runs its file purge; a crash before that leaves the path queued.
     pub fn delete_meeting(&self, id: &str) -> anyhow::Result<Option<String>> {
-        let conn = self.lock();
-        let path: Option<String> = conn
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let path: Option<String> = tx
             .query_row("SELECT audio_path FROM meetings WHERE id = ?1", [id], |r| r.get(0))
             .optional()?;
-        if path.is_some() {
-            conn.execute("DELETE FROM meetings WHERE id = ?1", [id])?;
+        if let Some(p) = &path {
+            queue(&tx, p)?;
+            tx.execute("DELETE FROM meetings WHERE id = ?1", [id])?;
         }
+        tx.commit()?;
         Ok(path)
     }
+
+    /// "Delete audio now (keep notes)": queues the meeting's audio file and clears `audio_path`.
+    /// Returns the queued path (None if the meeting doesn't exist or has no audio any more).
+    pub fn delete_audio(&self, id: &str) -> anyhow::Result<Option<String>> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let path: Option<String> = tx
+            .query_row("SELECT audio_path FROM meetings WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        let path = path.filter(|p| !p.is_empty());
+        if let Some(p) = &path {
+            queue(&tx, p)?;
+            tx.execute("UPDATE meetings SET audio_path = '' WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(path)
+    }
+
+    /// Files still waiting to be deleted (oldest first).
+    pub fn pending_deletions(&self) -> anyhow::Result<Vec<PendingDeletion>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT path, attempts, last_error FROM pending_deletions ORDER BY queued_at, path",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PendingDeletion { path: r.get(0)?, attempts: to_u64(r.get(1)?), last_error: r.get(2)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The file is gone (deleted, or it never existed): forget it.
+    pub fn deletion_done(&self, path: &str) -> anyhow::Result<()> {
+        self.lock().execute("DELETE FROM pending_deletions WHERE path = ?1", [path])?;
+        Ok(())
+    }
+
+    /// The file could not be deleted this time; keep it queued and remember why.
+    pub fn deletion_failed(&self, path: &str, error: &str) -> anyhow::Result<()> {
+        self.lock().execute(
+            "UPDATE pending_deletions SET attempts = attempts + 1, last_error = ?2 WHERE path = ?1",
+            params![path, error],
+        )?;
+        Ok(())
+    }
+
+    /// Test helper for callers' tests (e.g. retention): back-dates a meeting.
+    #[doc(hidden)]
+    pub fn debug_set_started_at(&self, id: &str, started_at: &str) -> anyhow::Result<()> {
+        self.lock().execute("UPDATE meetings SET started_at = ?1 WHERE id = ?2", params![started_at, id])?;
+        Ok(())
+    }
+
+    /// Moves the write-ahead log into the database file and truncates it, so deleted rows don't
+    /// linger in the -wal file. Best effort.
+    pub fn checkpoint(&self) {
+        if let Err(e) = self.lock().execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+            log::warn!("database checkpoint failed: {e}");
+        }
+    }
+}
+
+/// A file queued for deletion.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDeletion {
+    pub path: String,
+    pub attempts: u64,
+    pub last_error: Option<String>,
+}
+
+fn queue(tx: &rusqlite::Transaction<'_>, path: &str) -> anyhow::Result<()> {
+    if !path.is_empty() {
+        tx.execute(
+            "INSERT OR IGNORE INTO pending_deletions (path, queued_at) VALUES (?1, ?2)",
+            params![path, Local::now().to_rfc3339()],
+        )
+        .context("queueing the recording for deletion")?;
+    }
+    Ok(())
 }
 
 fn format_date<Tz: chrono::TimeZone>(dt: &DateTime<Tz>) -> String
@@ -467,6 +569,37 @@ mod tests {
         let txt = export(&m, &s.segments(&m.id).unwrap(), ExportFormat::Txt);
         assert!(txt.contains("[00:01] Priya: hi"), "{txt}");
         let _ = a;
+    }
+
+    #[test]
+    fn delete_queues_the_audio_file_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("t.db")).unwrap();
+        let m = s.create_meeting("A", "C:/rec/a.wav").unwrap();
+        let m2 = s.create_meeting("B", "C:/rec/b.wav").unwrap();
+        assert_eq!(s.delete_meeting(&m.id).unwrap().as_deref(), Some("C:/rec/a.wav"));
+        assert!(s.get_meeting(&m.id).unwrap().is_none());
+        assert_eq!(s.pending_deletions().unwrap().len(), 1);
+        // Unknown id: nothing queued, nothing deleted.
+        assert_eq!(s.delete_meeting("nope").unwrap(), None);
+        // Delete audio only: row stays, path cleared, file queued once.
+        assert_eq!(s.delete_audio(&m2.id).unwrap().as_deref(), Some("C:/rec/b.wav"));
+        assert_eq!(s.get_meeting(&m2.id).unwrap().unwrap().audio_path, "");
+        assert_eq!(s.delete_audio(&m2.id).unwrap(), None);
+        // Deleting the meeting afterwards queues nothing new ("" is never queued).
+        s.delete_meeting(&m2.id).unwrap();
+        let p = s.pending_deletions().unwrap();
+        assert_eq!(p.len(), 2);
+        s.deletion_failed(&p[0].path, "locked").unwrap();
+        let p2 = s.pending_deletions().unwrap();
+        assert_eq!(p2[0].attempts, 1);
+        assert_eq!(p2[0].last_error.as_deref(), Some("locked"));
+        s.deletion_done(&p[0].path).unwrap();
+        s.deletion_done(&p[1].path).unwrap();
+        assert!(s.pending_deletions().unwrap().is_empty());
+        s.checkpoint();
+        let sd: i64 = s.lock().query_row("PRAGMA secure_delete", [], |r| r.get(0)).unwrap();
+        assert_eq!(sd, 1);
     }
 
     #[test]

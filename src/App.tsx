@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { RecordingBar } from "./components/RecordingBar";
+import { MicHintBanner } from "./components/MicHintBanner";
 import { Sidebar, type View } from "./components/Sidebar";
 import { ToastProvider, useToast } from "./components/Toast";
 import { RecordingProvider, useRecording } from "./lib/recording";
@@ -17,6 +18,7 @@ function Shell() {
   const [view, setView] = useState<View>("record");
   const [openId, setOpenId] = useState<string | null>(null);
   const [listKey, setListKey] = useState(0);
+  const [wantNotice, setWantNotice] = useState(false);
 
   const navigate = (v: View) => {
     setView(v);
@@ -38,9 +40,18 @@ function Shell() {
     <div className="flex h-full">
       <Sidebar view={view} onNavigate={navigate} />
       <div className="flex min-w-0 flex-1 flex-col">
-        <RecordingBar onStop={handleStop} />
+        <RecordingBar onStop={handleStop} noticeText={settings?.consentText ?? ""} />
+        <MicHintBanner
+          onStop={handleStop}
+          onSetUp={() => {
+            navigate("record");
+            setWantNotice(true);
+          }}
+        />
         <main className="min-h-0 flex-1 overflow-y-auto p-6">
-          {view === "record" && <RecordView onStop={handleStop} />}
+          {view === "record" && (
+            <RecordView onStop={handleStop} wantNotice={wantNotice} onNoticeHandled={() => setWantNotice(false)} />
+          )}
           {view === "meetings" &&
             (openId ? (
               <MeetingDetailView

@@ -84,6 +84,14 @@ export function exportFileName(title: string, ext: "txt" | "md"): string {
 }
 
 /** Turns an unknown thrown value (Tauri rejects with strings) into a short message. */
+/** "Deletes 12 Dec" — the automatic-deletion date of a meeting. */
+export function deletesOn(startedAt: string, days: number, locale?: string): string {
+  const d = new Date(startedAt);
+  if (Number.isNaN(d.getTime())) return "Deletes soon";
+  d.setDate(d.getDate() + days);
+  return `Deletes ${d.toLocaleDateString(locale, { day: "numeric", month: "short" })}`;
+}
+
 export function errorMessage(e: unknown, fallback = "Something went wrong. Please try again."): string {
   if (typeof e === "string" && e.trim()) return e;
   if (e instanceof Error && e.message) return e.message;

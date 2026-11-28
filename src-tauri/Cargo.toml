@@ -27,6 +27,7 @@ sa-audio = { path = "crates/sa-audio" }
 sa-stt = { path = "crates/sa-stt" }
 sa-store = { path = "crates/sa-store" }
 sa-summary = { path = "crates/sa-summary" }
+sa-detect = { path = "crates/sa-detect" }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-log = "2"
@@ -38,7 +39,8 @@ log.workspace = true
 crossbeam-channel.workspace = true
 tokio = { version = "1.54.1", features = ["rt", "sync", "fs", "io-util", "macros", "time"] }
 chrono = { version = "0.4.45", features = ["serde"] }
-windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Security"] }
 
 # llama.cpp is unusably slow unoptimised; build it optimised even in dev builds.
 [profile.dev.package.llama-cpp-sys-2]

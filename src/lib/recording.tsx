@@ -21,7 +21,13 @@ interface RecordingCtx {
   levels: Levels;
   warning: RecordingWarning | null;
   dismissWarning: () => void;
-  start: (args: { title: string; micName: string | null; captureSystem: boolean; template: string | null }) => Promise<boolean>;
+  start: (args: {
+    title: string;
+    micName: string | null;
+    captureSystem: boolean;
+    template: string | null;
+    consentToken: string;
+  }) => Promise<boolean>;
   pause: () => Promise<void>;
   resume: () => Promise<void>;
   stop: () => Promise<Meeting | null>;

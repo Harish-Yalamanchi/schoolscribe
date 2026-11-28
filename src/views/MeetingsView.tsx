@@ -1,14 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import { Search } from "lucide-react";
-import { api, type Meeting } from "../api";
+import { api, events, RETENTION_DAYS, type Meeting } from "../api";
 import { Card, PageTitle } from "../components/ui";
 import { useToast } from "../components/Toast";
-import { errorMessage, formatDateTime, formatDuration } from "../lib/format";
+import { deletesOn, errorMessage, formatDateTime, formatDuration } from "../lib/format";
 
 export function MeetingsView({ onOpen, refreshKey }: { onOpen: (id: string) => void; refreshKey: number }) {
   const toast = useToast();
   const [meetings, setMeetings] = useState<Meeting[] | null>(null);
   const [q, setQ] = useState("");
+  const [changed, setChanged] = useState(0);
+  useEffect(() => {
+    const un = events.onMeetingsChanged(() => setChanged((n) => n + 1));
+    return () => {
+      un.then((f) => f()).catch(() => undefined);
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -25,7 +32,7 @@ export function MeetingsView({ onOpen, refreshKey }: { onOpen: (id: string) => v
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshKey]);
+  }, [refreshKey, changed]);
 
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -35,6 +42,7 @@ export function MeetingsView({ onOpen, refreshKey }: { onOpen: (id: string) => v
   return (
     <div className="max-w-3xl">
       <PageTitle>Meetings</PageTitle>
+      <p className="-mt-3 mb-4 text-sm text-muted">Meetings are deleted automatically {RETENTION_DAYS} days after they were recorded.</p>
       <div className="relative mb-4">
         <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" aria-hidden />
         <input
@@ -70,6 +78,7 @@ export function MeetingsView({ onOpen, refreshKey }: { onOpen: (id: string) => v
                   <span className="rounded-full bg-tint px-2.5 py-0.5 text-xs font-semibold text-danger">Interrupted</span>
                 )}
                 <span className="text-sm text-muted">{formatDuration(m.durationMs)}</span>
+                <span className="w-24 text-right text-xs text-muted">{deletesOn(m.startedAt, RETENTION_DAYS)}</span>
               </button>
             </li>
           ))}

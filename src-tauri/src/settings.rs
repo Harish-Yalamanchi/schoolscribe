@@ -5,57 +5,58 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_CONSENT: &str = "This meeting is being recorded and transcribed on this laptop to write the minutes. \
-Please let everyone know, including anyone joining online.";
+pub const DEFAULT_CONSENT: &str = "Before we start: I'd like to record this meeting so I can write accurate notes. The recording and transcript stay on my laptop, are not shared, and are deleted automatically after 21 days. This includes anyone joining online. Please tell me now if you'd rather not be recorded.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    /// Delete the audio recording of a meeting this many days after it ended (0 = never).
-    pub delete_audio_after_days: u32,
-    /// Delete the whole meeting (transcript, minutes, audio) after this many days (0 = never).
-    pub delete_meetings_after_days: u32,
-    pub consent_reminder: bool,
+    /// The notice read aloud / pasted into the call chat before every recording (always shown).
     pub consent_text: String,
     /// Write the minutes automatically after a recording stops.
     pub auto_summary: bool,
     /// 100, 125 or 150 (%).
     pub text_size: u32,
     pub keep_awake: bool,
+    /// Words the teacher marked "always allow" in the parent-email name check (school terms).
+    /// They never override a known meeting name or a "Mr/Ms X" title.
+    pub name_check_allow: Vec<String>,
+    /// Offer to record when another app starts using the microphone.
+    pub mic_activity_hints: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            delete_audio_after_days: 0,
-            delete_meetings_after_days: 0,
-            consent_reminder: true,
             consent_text: DEFAULT_CONSENT.to_string(),
             auto_summary: false,
             text_size: 100,
             keep_awake: true,
+            name_check_allow: Vec::new(),
+            mic_activity_hints: true,
         }
     }
 }
 
-const ALLOWED_DAYS: [u32; 6] = [0, 1, 7, 30, 90, 365];
-
 impl Settings {
     /// Clamps anything a hand-edited file could get wrong.
     pub fn validated(mut self) -> Self {
-        if !ALLOWED_DAYS.contains(&self.delete_audio_after_days) {
-            self.delete_audio_after_days = 0;
-        }
-        if !ALLOWED_DAYS.contains(&self.delete_meetings_after_days) {
-            self.delete_meetings_after_days = 0;
-        }
         if ![100, 125, 150].contains(&self.text_size) {
             self.text_size = 100;
         }
         if self.consent_text.trim().is_empty() {
             self.consent_text = DEFAULT_CONSENT.to_string();
         }
-        self.consent_text = self.consent_text.chars().take(600).collect();
+        self.consent_text = self.consent_text.chars().take(1000).collect();
+        let mut words: Vec<String> = self
+            .name_check_allow
+            .iter()
+            .map(|w| w.trim().chars().take(40).collect::<String>())
+            .filter(|w| !w.is_empty() && !w.contains(char::is_whitespace))
+            .collect();
+        words.sort_by_key(|w| w.to_lowercase());
+        words.dedup_by_key(|w| w.to_lowercase());
+        words.truncate(500);
+        self.name_check_allow = words;
         self
     }
 }
@@ -79,73 +80,33 @@ pub fn save(app_data: &Path, s: &Settings) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Applies the retention settings. Only touches meetings that have finished and only deletes audio
-/// files inside our recordings folder. Returns (audio files deleted, meetings deleted).
-pub fn apply_retention(store: &sa_store::Store, recordings_dir: &Path, s: &Settings) -> (usize, usize) {
-    if s.delete_audio_after_days == 0 && s.delete_meetings_after_days == 0 {
-        return (0, 0);
-    }
-    let now = chrono::Local::now();
-    let age_days = |m: &sa_store::Meeting| -> Option<i64> {
-        let end = m.ended_at.as_deref().unwrap_or(&m.started_at);
-        chrono::DateTime::parse_from_rfc3339(end).ok().map(|t| (now - t.with_timezone(&chrono::Local)).num_days())
-    };
-    let remove_audio = |p: &str| -> bool {
-        let p = Path::new(p);
-        p.starts_with(recordings_dir) && std::fs::remove_file(p).is_ok()
-    };
-    let (mut audio, mut meetings) = (0, 0);
-    let Ok(list) = store.list_meetings() else { return (0, 0) };
-    for m in list.iter().filter(|m| m.status != "recording") {
-        let Some(age) = age_days(m) else { continue };
-        if s.delete_meetings_after_days > 0 && age >= s.delete_meetings_after_days as i64 {
-            if let Ok(Some(audio_path)) = store.delete_meeting(&m.id) {
-                remove_audio(&audio_path);
-            }
-            meetings += 1;
-        } else if s.delete_audio_after_days > 0 && age >= s.delete_audio_after_days as i64 && remove_audio(&m.audio_path) {
-            audio += 1;
-        }
-    }
-    if audio + meetings > 0 {
-        log::info!("retention: deleted {audio} recording(s) and {meetings} meeting(s)");
-    }
-    (audio, meetings)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn defaults_and_validation() {
-        let s = Settings { text_size: 130, delete_audio_after_days: 5, consent_text: "  ".into(), ..Default::default() }.validated();
+        let s = Settings {
+            text_size: 130,
+            consent_text: "  ".into(),
+            name_check_allow: vec!["NAPLAN".into(), "naplan".into(), " ".into(), "two words".into(), "IEP".into()],
+            ..Default::default()
+        }
+        .validated();
         assert_eq!(s.text_size, 100);
-        assert_eq!(s.delete_audio_after_days, 0);
         assert_eq!(s.consent_text, DEFAULT_CONSENT);
-        assert!(s.consent_reminder && s.keep_awake && !s.auto_summary);
+        assert_eq!(s.name_check_allow, vec!["IEP", "NAPLAN"]);
+        assert!(s.keep_awake && !s.auto_summary && s.mic_activity_hints);
     }
 
     #[test]
-    fn missing_fields_take_defaults() {
-        let s: Settings = serde_json::from_str(r#"{"autoSummary": true}"#).unwrap();
+    fn old_settings_files_still_load() {
+        // v0.3 files had retention and reminder switches; they are ignored now (21 days, always on).
+        let s: Settings = serde_json::from_str(
+            r#"{"autoSummary": true, "deleteMeetingsAfterDays": 0, "consentReminder": false}"#,
+        )
+        .unwrap();
         assert!(s.auto_summary);
         assert_eq!(s.text_size, 100);
-    }
-
-    #[test]
-    fn retention_deletes_only_old_audio_in_our_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let rec = dir.path().join("rec");
-        std::fs::create_dir_all(&rec).unwrap();
-        let store = sa_store::Store::open(&dir.path().join("t.db")).unwrap();
-        let wav = rec.join("a.wav");
-        std::fs::write(&wav, b"x").unwrap();
-        let m = store.create_meeting("Old", &wav.to_string_lossy()).unwrap();
-        store.finish_meeting(&m.id, 1000).unwrap();
-        // Just finished: nothing is old enough yet.
-        let s = Settings { delete_audio_after_days: 7, ..Default::default() };
-        assert_eq!(apply_retention(&store, &rec, &s), (0, 0));
-        assert!(wav.exists());
     }
 }

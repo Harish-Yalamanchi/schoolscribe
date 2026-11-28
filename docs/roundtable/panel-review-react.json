@@ -1,0 +1,10 @@
+{
+  "provider": "openrouter",
+  "panelists": [ { "name": "Reviewer", "model": "google/gemini-4-hydrogen", "role": "React 19 + TypeScript reviewer: state and effect bugs, races between async calls, stale closures, accessibility, memory leaks (Blob URLs, listeners), UX dead ends for a busy teacher." } ],
+  "moderatorModel": "deepseek/deepseek-v4.1-flash-1017",
+  "guidance": "You are reviewing real code (attached, with line numbers). Report only real defects you can point to in the attached code: for each give file:line, severity (P0 = data loss/privacy/consent failure, P1 = wrong behaviour, P2 = minor), a concrete failure scenario (input/state -> wrong result) and a fix. Quote the line. No style nits, no generic advice, no praise. If you are not sure an API behaves a certain way, say so. Max 900 words, at most 12 findings, most severe first.",
+  "maxTokens": 3000,
+  "moderatorMaxTokens": 800,
+  "reasoningEffort": "low",
+  "history": "last"
+}
