@@ -235,7 +235,10 @@ export function RecordView({
         {rec.micName && <p className="text-xs text-muted">Using: {rec.micName}</p>}
       </Card>
       <Card className="flex min-h-0 flex-1 flex-col !p-0">
-        <h2 className="border-b border-line px-5 py-3 text-sm font-semibold">Live transcript</h2>
+        <h2 className="border-b border-line px-5 py-3 text-sm font-semibold">
+          Live transcript
+          <span className="ml-2 text-xs font-normal text-muted">Names are often misheard; you can fix them after the meeting.</span>
+        </h2>
         <div ref={listRef} onScroll={onScroll} className="flex-1 space-y-2 overflow-y-auto px-5 py-4" aria-live="off">
           {segments.length === 0 ? (
             <p className="text-sm text-muted">{paused ? "Paused." : "Listening… text appears here a few seconds after people speak."}</p>

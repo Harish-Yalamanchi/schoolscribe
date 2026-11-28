@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Copy, Download, Sparkles, X } from "lucide-react";
-import { api, events, type DownloadProgress, type SummaryProgress, type SummaryStatus, type Template } from "../api";
+import { Copy, Download, Pencil, Save, Sparkles, X } from "lucide-react";
+import { api, events, type DownloadProgress, type EmailTool, type SummaryProgress, type SummaryStatus, type Template } from "../api";
 import { Button, Card, ProgressBar } from "./ui";
 import { useToast } from "./Toast";
 import { errorMessage } from "../lib/format";
@@ -154,6 +154,42 @@ export function SummaryCard({
 
   const pct = progress && progress.total > 0 ? progress.done / progress.total : null;
 
+  // Editing: the teacher's own changes, plus Shorten / More formal / Fix clarity (the model sees
+  // only this text). Nothing is saved until Save.
+  const [editing, setEditing] = useState<string | null>(null);
+  const [tool, setTool] = useState<EmailTool | null>(null);
+  const [saving, setSaving] = useState(false);
+  const runTool = async (t: EmailTool) => {
+    if (editing === null) return;
+    setTool(t);
+    try {
+      setEditing(await api.rewriteSummary(editing, t));
+    } catch (e) {
+      toast.error(errorMessage(e, "Couldn't rewrite the summary."));
+    } finally {
+      setTool(null);
+    }
+  };
+  const saveEdit = async () => {
+    if (editing === null) return;
+    setSaving(true);
+    try {
+      await api.saveSummaryText(meetingId, editing);
+      onSummary(editing.trim());
+      setEditing(null);
+      toast.success("Summary saved.");
+    } catch (e) {
+      toast.error(errorMessage(e, "Couldn't save the summary."));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const TOOLS: { id: EmailTool; label: string }[] = [
+    { id: "shorten", label: "Shorten" },
+    { id: "formal", label: "More formal" },
+    { id: "clarity", label: "Fix clarity" },
+  ];
+
   return (
     <Card className="mb-5">
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -167,8 +203,11 @@ export function SummaryCard({
           </>
         )}
         <div className="ml-auto flex gap-2">
-          {summary && !busy && <Button onClick={copy}><Copy className="size-4" aria-hidden />Copy summary</Button>}
-          {busy ? (
+          {summary && !busy && editing === null && (
+            <Button onClick={() => setEditing(summary)}><Pencil className="size-4" aria-hidden />Edit</Button>
+          )}
+          {summary && !busy && editing === null && <Button onClick={copy}><Copy className="size-4" aria-hidden />Copy summary</Button>}
+          {editing !== null ? null : busy ? (
             <Button onClick={() => api.cancelSummary()}><X className="size-4" aria-hidden />Cancel</Button>
           ) : (
             <Button
@@ -191,6 +230,35 @@ export function SummaryCard({
           <p className="text-xs text-muted">
             Runs on this laptop at low priority, so other apps stay responsive. Long meetings take a few minutes.
           </p>
+        </div>
+      ) : editing !== null ? (
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-2">
+            {TOOLS.map((t) => (
+              <Button key={t.id} disabled={tool !== null || saving || !editing.trim()} onClick={() => runTool(t.id)}>
+                {tool === t.id ? `${t.label}…` : t.label}
+              </Button>
+            ))}
+            {tool !== null && <Button onClick={() => api.cancelSummary()}><X className="size-4" aria-hidden />Cancel</Button>}
+          </div>
+          <label htmlFor={`sum-edit-${meetingId}`} className="sr-only">Edit the summary</label>
+          <textarea
+            id={`sum-edit-${meetingId}`}
+            value={editing}
+            onChange={(e) => setEditing(e.target.value)}
+            disabled={tool !== null}
+            rows={16}
+            className="w-full rounded-lg border border-line bg-bg px-3 py-2 font-mono text-sm leading-relaxed"
+          />
+          <p className="text-xs text-muted">
+            Lines starting with ## are headings, lines starting with - are bullet points. Check names: they are often misheard.
+          </p>
+          <div className="flex gap-2">
+            <Button variant="primary" onClick={saveEdit} disabled={saving || tool !== null || !editing.trim()}>
+              <Save className="size-4" aria-hidden />{saving ? "Saving…" : "Save"}
+            </Button>
+            <Button onClick={() => setEditing(null)} disabled={saving || tool !== null}>Cancel</Button>
+          </div>
         </div>
       ) : summary ? (
         <SummaryMarkdown markdown={summary} />

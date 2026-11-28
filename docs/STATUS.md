@@ -28,6 +28,20 @@ Live checks done:
   ~6–7 s each on this laptop; "Shorten" first returned the same text, fixed with an explicit word limit
   (now ~40 % shorter, facts kept).
 
+Owner feedback round (28 Nov, afternoon) — done:
+- Names: a 100,000-name list was considered and rejected for speech-to-text (hotwords only help with a
+  short, relevant list; a huge list pushes ordinary words into names and slows decoding). Instead:
+  "Names are often misheard" notices (live transcript, meeting page, email, summary editor) and
+  **Fix a name** on the meeting page (replace "Leam" → "Liam" in the summary and, if ticked, the
+  transcript; `Store::replace_text`, `fix_name`). Next option if wanted: a short per-class names list
+  for hotwords (sherpa-onnx support for Parakeet TDT unverified) + sound-alike fix-up.
+- Email: **Tick all / Clear all**; drafts now read "Dear …, Here are the things we discussed (about Mia):
+  – bullet per ticked point – Please let me know if you have any questions. Kind regards".
+- **Editable summary:** Edit → text box with Shorten / More formal / Fix clarity (model sees only the
+  summary; a rewrite that drops a section is refused), Save / Cancel (`save_summary_text`, `rewrite_summary`).
+- Real Gemma test: email and all three summary tools correct and kept every section, 5–7 s each.
+- Tests: `cargo test --workspace` 84 passed; `npm run test:ts` 18 passed.
+
 Not verified yet (needs a person or real calls):
 - Teams / Zoom / Meet-in-browser: does the capture session stay Active while muted? (nobody on the panel knew)
 - The whole UI clicked through in the installed app (notice → record → stop hint → email → copy).

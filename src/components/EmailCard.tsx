@@ -150,7 +150,16 @@ export function EmailCard({ meetingId, summary, segments }: { meetingId: string;
       </div>
 
       <fieldset className="mb-3">
-        <legend className="mb-1.5 text-xs font-medium text-muted">1. Tick the points to include (only these are given to the model)</legend>
+        <legend className="mb-1.5 flex w-full items-center gap-2 text-xs font-medium text-muted">
+          <span className="flex-1">1. Tick the points to include (only these are given to the model)</span>
+          <Button
+            className="!px-2 !py-0.5 text-xs"
+            disabled={busy !== null}
+            onClick={() => setTicked(ticked.size === points.length ? new Set() : new Set(points.map((p) => p.id)))}
+          >
+            {ticked.size === points.length ? "Clear all" : "Tick all"}
+          </Button>
+        </legend>
         <ul className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-line p-2">
           {points.map((p) => {
             const warn = ticked.has(p.id) ? pointWarning(p.text) : [];
@@ -230,7 +239,9 @@ export function EmailCard({ meetingId, summary, segments }: { meetingId: string;
             disabled={busy !== null}
             className="w-full rounded-lg border border-line bg-bg px-3 py-2 text-[15px] leading-relaxed"
           />
-          <p className="mb-3 mt-1 text-xs text-muted">Check every fact before you send it. The model can make mistakes.</p>
+          <p className="mb-3 mt-1 text-xs text-muted">
+            Check every fact and every name before you send it: speech-to-text often mishears names, and the model can make mistakes.
+          </p>
 
           {parent && draft && (
             <div className="mb-3 space-y-2 rounded-lg border border-line p-3">

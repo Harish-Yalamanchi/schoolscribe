@@ -188,6 +188,18 @@ export const api = {
   draftEmail: (id: string, pointIds: number[], audience: Audience, childName: string | null) =>
     invoke<string>("draft_email", { id, pointIds, audience, childName }),
   rewriteEmail: (draft: string, tool: EmailTool) => invoke<string>("rewrite_email", { draft, tool }),
+  /** Saves the teacher's edited minutes. */
+  saveSummaryText: (id: string, markdown: string) => invoke<void>("save_summary_text", { id, markdown }),
+  /** Shorten / More formal / Fix clarity on unsaved minutes text; returns the new text. */
+  rewriteSummary: (markdown: string, tool: EmailTool) => invoke<string>("rewrite_summary", { markdown, tool }),
+  /** Replaces a misheard name in the minutes (and the transcript if asked). */
+  fixName: (id: string, wrong: string, right: string, inTranscript: boolean) =>
+    invoke<{ summary: string | null; segments: SegmentRow[]; summaryChanged: boolean; linesChanged: number }>("fix_name", {
+      id,
+      wrong,
+      right,
+      inTranscript,
+    }),
   /** Writes the export to `path` (chosen with the dialog plugin's save()). */
   exportMeeting: (id: string, format: "txt" | "md", path: string) =>
     invoke<void>("export_meeting", { id, format, path }),

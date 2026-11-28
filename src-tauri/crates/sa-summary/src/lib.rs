@@ -328,17 +328,17 @@ mod tests {
         for a in [email::Audience::Parent, email::Audience::Colleague] {
             let t = std::time::Instant::now();
             let raw = s.write(&email::draft_prompt(&points, a, Some("Mia")), 350, 0.2, &cancel).unwrap();
-            let body = email::clean_body(&raw);
-            println!("--- {a:?} {:.1}s
-RAW:
-{raw}
-CLEAN:
-{}", t.elapsed().as_secs_f32(), email::assemble(email::greeting(a), &body, email::SIGN_OFF));
-            assert!(!body.is_empty());
+            let bullets = email::clean_body(&raw);
+            let body = email::discussed_body(a, Some("Mia"), &bullets);
+            println!("--- {a:?} {:.1}s\n{}", t.elapsed().as_secs_f32(), email::assemble(email::greeting(a), &body, email::SIGN_OFF));
+            assert!(!bullets.is_empty());
+        }
+        let minutes = "## Overview\nThe team met to talk about Mia's reading, they agreed it is going good.\n\n## Decisions\n- Mia moves to green group next week\n\n## Action items\n- Ms Lee send reading log by Friday";
+        for tool in [email::Tool::Clarity, email::Tool::Shorten, email::Tool::Formal] {
             let t = std::time::Instant::now();
-            let short = s.write(&email::tool_prompt(email::Tool::Shorten, &body), 350, 0.2, &cancel).unwrap();
-            println!("--- shorten {:.1}s
-{}", t.elapsed().as_secs_f32(), email::clean_body(&short));
+            let out = s.write(&email::summary_tool_prompt(tool, minutes), 900, 0.2, &cancel).unwrap();
+            let kept = email::check_summary_rewrite(minutes, &out);
+            println!("--- summary {tool:?} {:.1}s kept layout: {}\n{out}", t.elapsed().as_secs_f32(), kept.is_some());
         }
     }
 

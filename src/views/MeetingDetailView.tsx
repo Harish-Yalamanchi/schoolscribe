@@ -3,6 +3,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, Copy, FileDown, FolderOpen, Trash2, VolumeX } from "lucide-react";
 import { api, RETENTION_DAYS, type Meeting, type SegmentRow } from "../api";
 import { EmailCard } from "../components/EmailCard";
+import { FixNameCard } from "../components/FixNameCard";
 import { Button, Card } from "../components/ui";
 import { useToast } from "../components/Toast";
 import { SpeakerTag, SpeakersPanel } from "../components/Speakers";
@@ -158,6 +159,15 @@ export function MeetingDetailView({ id, onBack, onDeleted, autoSummarize = false
               <Button onClick={() => setConfirming(null)}>Keep it</Button>
               <Button variant="danger" onClick={confirming === "meeting" ? remove : removeAudio}>Delete</Button>
             </div>
+          )}
+          {segments.length > 0 && (
+            <FixNameCard
+              meetingId={id}
+              onFixed={(s, segs) => {
+                setSummary(s);
+                setSegments(segs);
+              }}
+            />
           )}
           <SpeakersPanel meetingId={id} segments={segments} onSegments={setSegments} hasAudio={meeting.audioPath !== ""} />
           <SummaryCard meetingId={id} template={meeting.template} summary={summary} hasTranscript={segments.length > 0} onSummary={setSummary} autoStart={autoSummarize && !summary && segments.length > 0} />
