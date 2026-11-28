@@ -18,6 +18,21 @@ test("titles flag the following name, with or without a dot", () => {
   assert.deepEqual(words({ text: "Please call Mr. Smith or Ms Lee." }), ["title:Smith", "title:Lee"]);
 });
 
+test("lower-case titles still flag the name, as a title (never allow-listable)", () => {
+  assert.deepEqual(words({ text: "Please call mr. Smith or ms lee.", allow: ["smith", "lee"] }), ["title:Smith", "title:lee"]);
+  assert.deepEqual(words({ text: "We miss you." }), [], "the verb 'miss' + an ordinary word is fine");
+});
+
+test("hyphenated names register each part; name-months from the meeting are known", () => {
+  const knownNames = knownNamesFrom(["Lily-May read well. April said she likes maths. We start in May."], ["Jo-Anne"]);
+  for (const n of ["lily-may", "lily", "may", "april", "jo-anne", "anne"]) assert.ok(knownNames.includes(n), n);
+  assert.deepEqual(words({ text: "Mia sat with lily and anne.", knownNames }), ["known:lily", "known:anne"]);
+});
+
+test("given names are not hidden by the school word list", () => {
+  assert.deepEqual(words({ text: "Mia helped Harmony and Victoria." }), ["capital:Harmony", "capital:Victoria"]);
+});
+
 test("all-caps names are flagged but school acronyms are not", () => {
   assert.deepEqual(words({ text: "Her NAPLAN and IEP results were shared with JACK." }), ["caps:JACK"]);
 });

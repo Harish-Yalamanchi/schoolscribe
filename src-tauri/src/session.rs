@@ -84,8 +84,11 @@ impl Session {
         ) {
             Ok(c) => c,
             Err(e) => {
-                let _ = store.delete_meeting(&meeting.id);
-                let _ = crate::retention::purge(&store, recordings_dir);
+                // If this fails the row stays (as "interrupted" after a restart) and is deleted
+                // with its file by the 21-day rule, so nothing is kept for ever.
+                if let Err(c) = store.delete_meeting(&meeting.id).and_then(|_| crate::retention::purge(&store, recordings_dir)) {
+                    log::error!("clean-up after a failed start failed: {c:#}");
+                }
                 return Err(e.context("Could not start the microphone"));
             }
         };

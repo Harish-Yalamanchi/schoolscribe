@@ -526,6 +526,11 @@ pub fn speaker_clip(state: State<'_, AppState>, id: String, speaker: String) -> 
     }
     // Only ever read the app's own recording file.
     crate::retention::check_shape(&state.recordings_dir, std::path::Path::new(&meeting.audio_path))?;
+    for p in [state.recordings_dir.as_path(), std::path::Path::new(&meeting.audio_path)] {
+        if std::fs::symlink_metadata(p).is_ok_and(|m| crate::retention::is_link_like(&m)) {
+            return Err("The recording is a link; SummaryAI won't follow it.".into());
+        }
+    }
     let lines: Vec<sa_stt::speakers::Line> = state
         .store
         .segments(&id)

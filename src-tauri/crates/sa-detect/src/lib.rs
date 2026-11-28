@@ -105,6 +105,8 @@ struct Seen {
     present_streak: u32,
     absent_streak: u32,
     announced: bool,
+    /// Seen in the last complete scan (Unknown scans don't change it).
+    present_now: bool,
 }
 
 /// Turns raw scans into a stable status and occasional hints (pure logic, unit-tested).
@@ -152,10 +154,17 @@ impl Tracker {
         let present: BTreeMap<u32, String> = users.into_iter().map(|u| (u.pid, u.app)).collect();
         let mut started = BTreeSet::new();
         for (pid, app) in &present {
-            let s = self.seen.entry(*pid).or_insert(Seen { app: app.clone(), present_streak: 0, absent_streak: 0, announced: false });
+            let s = self.seen.entry(*pid).or_insert(Seen {
+                app: app.clone(),
+                present_streak: 0,
+                absent_streak: 0,
+                announced: false,
+                present_now: false,
+            });
             s.app = app.clone();
             s.present_streak += 1;
             s.absent_streak = 0;
+            s.present_now = true;
             if !s.announced && s.present_streak >= START_SCANS {
                 s.announced = true;
                 started.insert(s.app.clone());
@@ -167,6 +176,7 @@ impl Tracker {
             }
             s.present_streak = 0;
             s.absent_streak += 1;
+            s.present_now = false;
             s.absent_streak < END_SCANS
         });
 
@@ -200,7 +210,7 @@ impl Tracker {
         if !self.observed || self.unknown_streak >= UNKNOWN_SCANS {
             return MicStatus { state: "unknown", apps: Vec::new(), reason: self.last_reason.clone() };
         }
-        let apps: BTreeSet<String> = self.seen.values().filter(|s| s.announced && s.absent_streak == 0).map(|s| s.app.clone()).collect();
+        let apps: BTreeSet<String> = self.seen.values().filter(|s| s.announced && s.present_now).map(|s| s.app.clone()).collect();
         MicStatus { state: if apps.is_empty() { "idle" } else { "in-use" }, apps: apps.into_iter().collect(), reason: None }
     }
 }
@@ -253,6 +263,16 @@ mod tests {
         t.update(Scan::Unknown("first scan failed".into()), false);
         assert_eq!(t.status().state, "unknown", "a failed first scan must not read as idle");
         t.update(Scan::Idle, false);
+        assert_eq!(t.status().state, "idle");
+    }
+
+    #[test]
+    fn unknown_does_not_bring_back_an_app_that_left() {
+        let mut t = Tracker::default();
+        t.update(active(&[(7, "Teams")]), false);
+        t.update(active(&[(7, "Teams")]), false);
+        t.update(Scan::Idle, false);
+        t.update(Scan::Unknown("blip".into()), false);
         assert_eq!(t.status().state, "idle");
     }
 

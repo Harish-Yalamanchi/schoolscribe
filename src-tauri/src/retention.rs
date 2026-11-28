@@ -142,7 +142,7 @@ pub(crate) fn check_shape<'a>(recordings_dir: &Path, path: &'a Path) -> Result<&
     Ok(name)
 }
 
-fn is_link_like(m: &std::fs::Metadata) -> bool {
+pub(crate) fn is_link_like(m: &std::fs::Metadata) -> bool {
     if m.file_type().is_symlink() {
         return true;
     }

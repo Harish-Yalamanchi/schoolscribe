@@ -1,4 +1,40 @@
-# SummaryAI — build status (27 Nov 2026)
+# SummaryAI — build status (28 Nov 2026, v0.4.0)
+
+## v0.4.0 (28 Nov) — safety features, built and reviewed
+Branch `v0.4-safety-features`. Research round table + two code-review passes (OpenRouter, ≈ US$0.95 in
+total). Decisions: `docs/roundtable/verdict-research.md`; reviews: `docs/roundtable/review1-triage.md`,
+`review2-triage.md`. Spec: `docs/SPEC.md` → "v0.4 safety features".
+
+| Feature | Where | State |
+|---|---|---|
+| Mic-activity hints (WASAPI sessions, no app list, Unknown = fail safe) | `crates/sa-detect`, `src/lib.rs` watcher, `MicHintBanner.tsx` | done; 11 tests; **live-tested** (below) |
+| Participant notice + one-use 2-min Rust token | `NoticeScreen.tsx`, `commands.rs` (`take_consent`) | done; test |
+| 21-day deletion, crash-safe queue, no-follow handle delete, locked-file retry | `src/retention.rs`, `sa-store` v5 | done; 7 tests incl. a real junction, a locked file and a renamed folder |
+| Delete audio now / Deletes-on dates / problems in Settings | UI | done |
+| Speaker ▶ clips | `sa-stt/speakers.rs`, `Speakers.tsx` | done; 2 tests; not yet heard on a real meeting |
+| Email drafting from ticked points; Shorten / Formal / Clarity / Insert action items | `sa-summary/src/email.rs`, `EmailCard.tsx` | done; 4 tests; **real Gemma test** (below) |
+| Parent name check (blocks Copy/Ctrl+C/cut/drag/context menu) | `src/lib/nameCheck.ts` | done; 18 TS tests (`npm run test:ts`) |
+| No-telemetry check | `src/privacy_check.rs` | done; 5 tests |
+| Settings: retention fixed at 21 days, reminder always on, hints switch, allow-list | `settings.rs`, `SettingsView.tsx` | done (old settings files still load) |
+
+Tests: `cargo test --workspace` 82 passed (+5 ignored needing models); `npm run test:ts` 18 passed.
+
+Live checks done:
+- **Detector:** `cargo run -p sa-detect --example scan` while a separate process (`sa-audio` example
+  `record5s`) held the microphone for 5 s: Idle → `Active([record5s])` on the first scan after it
+  opened, hint after 2 scans, Idle on the first scan after it closed; ~7 ms per scan. A session created
+  after the scanner started was seen (fresh enumerator each scan), answering the panel's doubt.
+- **Email prompts with the real Gemma 4 E2B:** parent and colleague drafts accurate, no invented facts,
+  ~6–7 s each on this laptop; "Shorten" first returned the same text, fixed with an explicit word limit
+  (now ~40 % shorter, facts kept).
+
+Not verified yet (needs a person or real calls):
+- Teams / Zoom / Meet-in-browser: does the capture session stay Active while muted? (nobody on the panel knew)
+- The whole UI clicked through in the installed app (notice → record → stop hint → email → copy).
+- Speaker clips on a real multi-person recording; 21-day deletion over real time (unit-tested only).
+- macOS: not started (trait + plan only).
+
+## Earlier history
 
 v0.1 = record mic + call audio → live transcript → saved meetings (read, copy, export, rename, delete).
 Written from scratch (clean room — see docs/SPEC.md). No code from the old app.

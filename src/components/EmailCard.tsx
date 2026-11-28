@@ -68,7 +68,7 @@ export function EmailCard({ meetingId, summary, segments }: { meetingId: string;
   const flags: Flag[] = useMemo(
     () => (parent && draft ? checkNames({ text: draft, childName: child, knownNames, allow, points: tickedTexts }) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [parent, draft, child, knownNames, allow.join("|"), tickedTexts.join("|")],
+    [parent, draft, child, knownNames, JSON.stringify(allow), JSON.stringify(tickedTexts)],
   );
   const pending = unapproved(flags, approved);
   const advisory = [...new Map(flags.filter((f) => !f.blocking).map((f) => [f.key, f])).values()];
@@ -222,6 +222,10 @@ export function EmailCard({ meetingId, summary, segments }: { meetingId: string;
             onCopy={blockCopy}
             onCut={blockCopy}
             onDragStart={blockCopy}
+            onContextMenu={(e) => {
+              // The browser menu (Copy, Share…) mustn't bypass the check either.
+              if (!canCopy) e.preventDefault();
+            }}
             rows={12}
             disabled={busy !== null}
             className="w-full rounded-lg border border-line bg-bg px-3 py-2 text-[15px] leading-relaxed"
@@ -251,11 +255,18 @@ export function EmailCard({ meetingId, summary, segments }: { meetingId: string;
                             <Button
                               className="!px-2 !py-0.5 text-xs"
                               title="For school words (not names): never flag this word again"
-                              onClick={() =>
+                              onClick={() => {
+                                if (
+                                  !window.confirm(
+                                    `Never flag "${f.word}" again, in any email? Only do this for school words, never for a person's name.`,
+                                  )
+                                ) {
+                                  return;
+                                }
                                 update({ nameCheckAllow: [...settings.nameCheckAllow, f.word] }).catch(() =>
                                   toast.error("Couldn't save the word."),
-                                )
-                              }
+                                );
+                              }}
                             >
                               Always allow (not a name)
                             </Button>

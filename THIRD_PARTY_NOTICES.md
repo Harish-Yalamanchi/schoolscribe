@@ -21,7 +21,8 @@ CC-BY-4.0 requires attribution: the models above are used under https://creative
 | llama.cpp via llama-cpp-2 | MIT |
 | cpal, rubato, hound | Apache 2.0 / MIT |
 | rusqlite (with SQLite, public domain) | MIT |
-| reqwest, tokio, serde, anyhow | MIT / Apache 2.0 |
+| reqwest, tokio, serde, anyhow, uuid | MIT / Apache 2.0 |
+| windows-rs (`windows`, `windows-sys`; Windows API bindings for audio sessions and file deletion) | MIT / Apache 2.0 |
 | React, Vite, Tailwind CSS, lucide-react | MIT (lucide: ISC) |
 
 Full licence texts are included with each package in its source distribution.

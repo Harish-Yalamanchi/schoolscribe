@@ -69,8 +69,8 @@ naplan acara vce vcal hsc qce wace sace tce atar olna pat icas eal eald ead vet 
 iep ilp plp ncd nccd sso slso lso esso rff kla p&c p&f pbl pbs sel nap ib ap ib dp
 compass sentral seesaw xuno daymap seqta canvas google microsoft teams onenote outlook word excel
 powerpoint zoom webex classroom mathletics reading-eggs literacy-planet sora clickview edrolo
-australia australian victoria victorian nsw queensland qld tasmania wa sa nt act aboriginal torres strait islander
-anzac christmas easter ramadan eid diwali lunar naidoc reconciliation harmony
+australia australian victorian nsw queensland qld tasmania wa sa nt act aboriginal torres strait islander
+anzac christmas easter ramadan eid diwali lunar naidoc reconciliation
 ok okay i tbc tba asap fyi n/a am pm
 `;
 
@@ -151,7 +151,11 @@ export function knownNamesFrom(texts: string[], speakers: string[]): string[] {
   const names = new Set<string>();
   for (const s of speakers) {
     if (!s || s === "You" || s === "Others" || /^Speaker \d+$/.test(s)) continue;
-    for (const t of tokens(s)) names.add(norm(t.word));
+    for (const t of tokens(s)) {
+      const n = norm(t.word);
+      names.add(n);
+      for (const part of n.split("-")) if (part.length > 1) names.add(part);
+    }
   }
   // Words that also appear in lower case somewhere are ordinary words ("Reading is…" / "reading").
   const lower = new Set<string>();
@@ -160,10 +164,17 @@ export function knownNamesFrom(texts: string[], speakers: string[]): string[] {
     const ts = tokens(text);
     ts.forEach((t, k) => {
       const n = norm(t.word);
-      if (!isUpperFirst(t.word) || SCHOOL_SET.has(n) || TITLES.has(n) || MONTHS.has(n)) return;
+      if (!isUpperFirst(t.word) || TITLES.has(n)) return;
       const afterTitle = k > 0 && TITLES.has(norm(ts[k - 1].word));
+      // "April said…" is a name; "in April" / "3 June" is a date.
+      const nameMonth = NAME_MONTHS.has(n) && !isDateContext(ts, k, text);
+      if (!afterTitle && !nameMonth && (SCHOOL_SET.has(n) || MONTHS.has(n))) return;
       const startOnlyName = t.start && !STARTER_SET.has(n) && !lower.has(n);
-      if (afterTitle || startOnlyName || (!t.start && !STARTER_SET.has(n))) names.add(n);
+      if (afterTitle || nameMonth || startOnlyName || (!t.start && !STARTER_SET.has(n))) {
+        names.add(n);
+        // "Lily-May" → also "lily" and "may", so either part alone is caught.
+        for (const part of n.split("-")) if (part.length > 1) names.add(part);
+      }
     });
   }
   return [...names].filter((n) => n.length > 1).sort();
@@ -202,9 +213,10 @@ export function checkNames(input: CheckInput): Flag[] {
     // Hyphenated names: check each part too ("Mary-Jane").
     const parts = n.split("-").filter(Boolean);
     const upper = isUpperFirst(t.word);
-    const prevTitle = k > 0 && TITLES.has(norm(ts[k - 1].word)) && isUpperFirst(ts[k - 1].word);
+    // Any case: "mr. smith" is still a title + name.
+    const prevTitle = k > 0 && TITLES.has(norm(ts[k - 1].word));
 
-    if (prevTitle && upper) return add(t, "title");
+    if (prevTitle && (upper || !STARTER_SET.has(n))) return add(t, "title");
     const knownHit = parts.some((p) => known.has(p)) || known.has(n);
     // A known name that is also an everyday word ("Will", "Grace") only counts when capitalised.
     if (knownHit && (upper || !(STARTER_SET.has(n) || SCHOOL_SET.has(n) || NAME_WORD_SET.has(n)))) return add(t, "known");

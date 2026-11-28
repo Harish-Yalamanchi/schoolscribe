@@ -155,9 +155,19 @@ fn is_sign_off(line: &str) -> bool {
         "kind regards", "regards", "warm regards", "best regards", "best wishes", "best", "thanks", "thank you",
         "many thanks", "sincerely", "yours sincerely", "yours faithfully", "cheers",
     ];
-    // "Kind regards" alone, or "Kind regards, Ms Lee" on one line (short, so a sentence starting
-    // with "Thanks to everyone who…" is not taken for a sign-off).
-    PHRASES.iter().any(|p| l == *p || (l.starts_with(&format!("{p},")) && l.len() <= p.len() + 30))
+    // "Kind regards" alone, or "Kind regards, Ms Lee" on one line: at most three words after the
+    // comma, each capitalised (a name), so "Thanks, the team did well" stays in the body.
+    let original = line.trim().trim_end_matches([',', '.', '!']);
+    PHRASES.iter().any(|p| {
+        if l == *p {
+            return true;
+        }
+        if !l.starts_with(&format!("{p},")) {
+            return false;
+        }
+        let rest: Vec<&str> = original[p.len() + 1..].split_whitespace().collect();
+        !rest.is_empty() && rest.len() <= 3 && rest.iter().all(|w| w.chars().next().is_some_and(char::is_uppercase))
+    })
 }
 
 /// Cleans what the model wrote down to the plain body: drops "Here is…" preambles, code fences,
@@ -282,6 +292,8 @@ mod tests {
         assert_eq!(clean_body("\"Just this.\""), "Just this.");
         assert_eq!(clean_body("Subject: Reading\nHi all,\nText here.\nThanks,\nBob"), "Text here.");
         assert_eq!(clean_body("Text here.\nKind regards, Liam"), "Text here.");
+        assert_eq!(clean_body("Text here.\nKind regards, Ms Lee"), "Text here.");
+        assert_eq!(clean_body("Text here.\nThanks, the team did well this term."), "Text here.\nThanks, the team did well this term.");
         assert_eq!(clean_body("Thanks to everyone who came, it went well.\nMore."), "Thanks to everyone who came, it went well.\nMore.");
     }
 

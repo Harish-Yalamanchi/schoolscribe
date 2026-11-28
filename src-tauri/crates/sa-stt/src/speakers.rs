@@ -168,10 +168,8 @@ pub const CLIP_MAX_MS: u64 = 6_000;
 pub fn pick_clip_line(lines: &[Line], loudness: &mut dyn FnMut(&Line) -> Option<f32>) -> Option<Line> {
     let good: Vec<&Line> = lines.iter().filter(|l| (2_000..=8_000).contains(&l.end_ms.saturating_sub(l.start_ms))).collect();
     let mut best: Option<(Line, f32)> = None;
-    // Look at no more than 30 candidates (the longest ones) to keep it quick.
-    let mut cands = good.clone();
-    cands.sort_by_key(|l| std::cmp::Reverse(l.end_ms.saturating_sub(l.start_ms)));
-    for l in cands.into_iter().take(30) {
+    // Every candidate (a speaker rarely has more than a few hundred lines; each read is ≤ 8 s).
+    for l in good.into_iter().take(500) {
         if let Some(r) = loudness(l) {
             if r > 0.003 && best.is_none_or(|(_, b)| r > b) {
                 best = Some((*l, r));
@@ -197,7 +195,9 @@ pub fn speaker_clip(wav: &Path, lines: &[Line]) -> anyhow::Result<Vec<u8>> {
             return None;
         }
         r.seek(a as u32).ok()?;
-        Some(r.samples::<i16>().take((b - a) as usize).filter_map(Result::ok).collect())
+        // A read error (truncated or damaged file) means no clip, not a silent or short one.
+        let s: Vec<i16> = r.samples::<i16>().take((b - a) as usize).collect::<Result<_, _>>().ok()?;
+        (!s.is_empty()).then_some(s)
     };
     let line = pick_clip_line(lines, &mut |l| {
         let s = read(&mut r, l.start_ms, l.end_ms)?;
