@@ -54,7 +54,7 @@ not yet installed or tried:**
     mic-activity hints (`sa-detect` says Unknown).
   - Bundle: `tauri.windows.conf.json` (NSIS + DLLs), `tauri.macos.conf.json` (.app + .dmg, ad-hoc
     signed, not notarised), `Info.plist` (microphone + system-audio permission texts).
-  - Build: `.github/workflows/macos.yml` on GitHub's Apple Silicon runner (`macos-14`), manual start
+  - Build: `.github/workflows/macos.yml` on GitHub's Apple Silicon runner (`macos-latest`; `macos-14` is no longer offered), manual start
     only; uploads the .dmg. Needs the code pushed to GitHub (the repo is private; macOS runner minutes
     count 10× on GitHub's free plan). Cross-building from Windows isn't possible (llama.cpp and
     sherpa-onnx need Apple's SDK).
