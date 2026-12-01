@@ -23,6 +23,13 @@ removed. pnpm is the package manager (`packageManager: pnpm@9.15.9`, lockfile ke
 `test:ts` now runs inside `.tstest` (Node 20 and 22). New workflow `ci.yml` (Linux, ~25 s, every push/PR:
 typecheck, UI tests, build) passes. The Mac workflow now uses the locked pnpm install and fails on Rust
 test failures; it hasn't been re-run since that change.
+**Mac microphone fix (1 Dec):** Tauri's hardened runtime (on by default) blocks the mic without the
+`com.apple.security.device.audio-input` entitlement, which the first v0.6.0 .dmg lacked. Added
+`src-tauri/Entitlements.plist`; rebuilt (run 46572744515, pnpm-locked install, Rust tests required — passed)
+and replaced the .dmg on the v0.6.0 release. Checked by decompressing both .dmg images: entitlement
+missing in the old one, present in the new one. Optional Developer ID signing + notarisation is wired
+into the workflow (six GitHub secrets, `docs/MAC-SIGNING.md`); none set yet. README rewritten for
+non-technical staff (download buttons, simple steps, technical details folded).
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):
