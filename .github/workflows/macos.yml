@@ -35,6 +35,14 @@ jobs:
         working-directory: src-tauri
         run: cargo test --workspace
 
+      - name: Add Apple's Developer ID intermediate certificate (signing only)
+        env:
+          HAS_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+        if: env.HAS_CERT == 'true'
+        run: |
+          curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          sudo security add-certificates -k /Library/Keychains/System.keychain "$RUNNER_TEMP/DeveloperIDG2CA.cer" || true
+
       - name: Build the app and .dmg
         # With an Apple Developer ID set up (see docs/MAC-SIGNING.md) the app is signed and notarised,
         # so Macs open it without warnings. Without it, the app is ad-hoc signed and users click

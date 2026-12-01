@@ -46,12 +46,13 @@ details below are saved as GitHub secrets.
    | `APPLE_PASSWORD` | the app-specific password from step 6 |
    | `APPLE_TEAM_ID` | the Team ID from step 5 |
 
-8. **Build:** GitHub → **Actions → Mac build (Apple Silicon) → Run workflow**. The log says
+8. **Build** (the build adds Apple's public *Developer ID G2* intermediate certificate itself): GitHub → **Actions → Mac build (Apple Silicon) → Run workflow**. The log says
    "Signing with a Developer ID certificate and notarising with Apple". Notarisation adds a few minutes.
    Put the new `.dmg` on the release.
 
-Secrets are encrypted by GitHub and never shown in logs. The certificate lasts five years; the
-membership must stay paid for notarisation to keep working on new versions.
+Secrets are encrypted by GitHub and never shown in logs. Check the certificate's expiry date on the
+Certificates page and renew it before then; the membership must stay paid for notarisation to keep
+working on new versions.
 
 ## Windows, for comparison
 
