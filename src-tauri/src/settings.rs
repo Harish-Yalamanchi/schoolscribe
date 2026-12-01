@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_CONSENT: &str = "Before we start: I'd like to record this meeting so I can write accurate notes. The recording and transcript stay on my laptop, are not shared, and are deleted automatically after 21 days. This includes anyone joining online. Please tell me now if you'd rather not be recorded.";
+pub const DEFAULT_CONSENT: &str = "Hi everyone, is it OK if I record this meeting? It helps me take good notes. The recording stays on my laptop, isn't shared with anyone, and is deleted after 21 days. Just let me know if you'd rather I didn't.";
+/// Earlier default wordings: a saved notice still equal to one of these moves to the new default.
+const OLD_DEFAULT_CONSENTS: &[&str] = &["Before we start: I'd like to record this meeting so I can write accurate notes. The recording and transcript stay on my laptop, are not shared, and are deleted automatically after 21 days. This includes anyone joining online. Please tell me now if you'd rather not be recorded."];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -43,7 +45,7 @@ impl Settings {
         if ![100, 125, 150].contains(&self.text_size) {
             self.text_size = 100;
         }
-        if self.consent_text.trim().is_empty() {
+        if self.consent_text.trim().is_empty() || OLD_DEFAULT_CONSENTS.contains(&self.consent_text.trim()) {
             self.consent_text = DEFAULT_CONSENT.to_string();
         }
         self.consent_text = self.consent_text.chars().take(1000).collect();
@@ -83,6 +85,15 @@ pub fn save(app_data: &Path, s: &Settings) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_default_notice_moves_to_the_new_wording() {
+        let s = Settings { consent_text: OLD_DEFAULT_CONSENTS[0].into(), ..Settings::default() }.validated();
+        assert_eq!(s.consent_text, DEFAULT_CONSENT);
+        // A teacher's own wording is kept.
+        let s = Settings { consent_text: "We're recording, OK?".into(), ..Settings::default() }.validated();
+        assert_eq!(s.consent_text, "We're recording, OK?");
+    }
 
     #[test]
     fn defaults_and_validation() {

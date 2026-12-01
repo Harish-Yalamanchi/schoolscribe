@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Pencil, Play, Square, Users } from "lucide-react";
+import { Check, Lightbulb, Pencil, Play, Square, Users, X } from "lucide-react";
 import { appList, useMicStatus } from "../lib/mic";
 import { api, type SegmentRow } from "../api";
 import { Button, Card } from "./ui";
 import { useToast } from "./Toast";
 import { errorMessage } from "../lib/format";
+import { suggestNames } from "../lib/speakerNames";
 
 // Colour pairs with AA contrast in light and dark (text on tinted background).
 const PALETTE = [
@@ -107,9 +108,15 @@ export function SpeakersPanel({
     }
   };
 
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  const hints = suggestNames(segments).filter((h) => !dismissed.includes(`${h.speaker}=${h.name}`));
+
   const save = async (old: string) => {
-    const name = draft.trim();
     setEditing(null);
+    await rename(old, draft.trim());
+  };
+
+  const rename = async (old: string, name: string) => {
     if (!name || name === old) return;
     try {
       await api.renameSpeaker(meetingId, old, name);
@@ -132,7 +139,7 @@ export function SpeakersPanel({
       </div>
       {speakers.length === 0 ? (
         <p className="text-sm text-muted">
-          Find out who said what: SummaryAI tells the voices apart on this laptop (takes a few seconds).
+          Find out who said what: SummaryAI tells the voices apart on this laptop (takes a few seconds), then suggests names people said, like "Hi, I'm Priya", for you to confirm.
         </p>
       ) : (
         <ul className="flex flex-wrap gap-2">
@@ -181,6 +188,28 @@ export function SpeakersPanel({
               </li>
             ),
           )}
+        </ul>
+      )}
+      {hints.length > 0 && (
+        <ul className="mt-4 space-y-2" aria-label="Name suggestions">
+          {hints.map((h) => (
+            <li key={`${h.speaker}=${h.name}`} className="flex flex-wrap items-center gap-2 rounded-lg bg-tint px-3 py-2 text-sm">
+              <Lightbulb className="size-4 shrink-0 text-accent" aria-hidden />
+              <span className="min-w-0 flex-1">
+                Is <SpeakerTag name={h.speaker} /> <strong>{h.name}</strong>?
+                <span className="block truncate text-xs text-muted" title={h.evidence}>From: "{h.evidence}"</span>
+              </span>
+              <Button onClick={() => rename(h.speaker, h.name)}>Use {h.name}</Button>
+              <button
+                onClick={() => setDismissed((d) => [...d, `${h.speaker}=${h.name}`])}
+                className="rounded-md p-1 text-muted hover:bg-surface hover:text-ink"
+                aria-label={`No, ${h.speaker} isn't ${h.name}`}
+                title="No"
+              >
+                <X className="size-4" aria-hidden />
+              </button>
+            </li>
+          ))}
         </ul>
       )}
       {hasUnsplitOthers && speakers.length > 0 && !busy && (

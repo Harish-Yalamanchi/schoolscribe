@@ -89,7 +89,7 @@ export function SettingsView() {
               <div className="py-3">
                 <label htmlFor="consent-text" className="text-sm font-medium">Recording notice</label>
                 <p className="mt-0.5 text-xs text-muted">
-                  Shown full-screen before every recording, to read out and paste into the call chat.
+                  Shown before every recording, to read out and paste in the chat.
                 </p>
                 <textarea
                   id="consent-text"
@@ -103,7 +103,7 @@ export function SettingsView() {
               <Row
                 id="mic-hints"
                 label="Offer to record when another app uses the microphone"
-                hint="When Teams, Zoom, a browser call or any other app starts using the microphone, SummaryAI asks if you want to record — and asks whether to stop when it stops. It never records or stops by itself. It only looks at which apps use the microphone (Windows sound settings), never at what they hear."
+                hint="When Teams, Zoom, a browser call or any other app starts using the microphone, SummaryAI asks if you want to record — and asks whether to stop when it stops. It never records or stops by itself. It only looks at which apps use the microphone (Windows sound settings), never at what they hear. Windows only for now."
                 control={<Toggle id="mic-hints" checked={settings.micActivityHints} onChange={(v) => set({ micActivityHints: v })} />}
               />
               <div className="py-3 last:pb-0">
@@ -179,7 +179,7 @@ export function SettingsView() {
             <Row
               id="awake"
               label="Keep the laptop awake while recording"
-              hint="Stops Windows sleeping in the middle of a meeting."
+              hint="Stops the computer sleeping in the middle of a meeting."
               control={<Toggle id="awake" checked={settings.keepAwake} onChange={(v) => set({ keepAwake: v })} />}
             />
           </div>

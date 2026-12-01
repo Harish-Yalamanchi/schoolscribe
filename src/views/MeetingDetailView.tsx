@@ -1,7 +1,25 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
-import { ArrowLeft, Copy, FileDown, FolderOpen, Trash2, VolumeX } from "lucide-react";
-import { api, RETENTION_DAYS, type Meeting, type SegmentRow } from "../api";
+import {
+  ArrowLeft,
+  CalendarDays,
+  Clock,
+  Copy,
+  FileDown,
+  FileText,
+  FolderOpen,
+  Mail,
+  MessageCircleQuestionMark,
+  NotebookPen,
+  ScrollText,
+  Timer,
+  Trash2,
+  Users,
+  VolumeX,
+} from "lucide-react";
+import { api, RETENTION_DAYS, type AskSource, type Meeting, type SegmentRow } from "../api";
+import { AskPanel } from "../components/AskPanel";
+import { NotesCard } from "../components/NotesCard";
 import { EmailCard } from "../components/EmailCard";
 import { FixNameCard } from "../components/FixNameCard";
 import { Button, Card } from "../components/ui";
@@ -10,7 +28,22 @@ import { SpeakerTag, SpeakersPanel } from "../components/Speakers";
 import { SummaryCard } from "../components/SummaryCard";
 import { deletesOn, errorMessage, exportFileName, formatDateTime, formatDuration, formatStamp } from "../lib/format";
 
-export function MeetingDetailView({ id, onBack, onDeleted, autoSummarize = false }: { id: string; onBack: () => void; onDeleted: () => void; autoSummarize?: boolean }) {
+type Tab = "summary" | "transcript" | "notes" | "ask" | "email";
+
+export function MeetingDetailView({
+  id,
+  onBack,
+  onDeleted,
+  autoSummarize = false,
+  focus = null,
+}: {
+  id: string;
+  onBack: () => void;
+  onDeleted: () => void;
+  autoSummarize?: boolean;
+  /** Open at this source (from Ask): a transcript moment, the notes or the minutes. */
+  focus?: AskSource | null;
+}) {
   const toast = useToast();
   const [meeting, setMeeting] = useState<Meeting | null>(null);
   const [segments, setSegments] = useState<SegmentRow[]>([]);
@@ -18,6 +51,10 @@ export function MeetingDetailView({ id, onBack, onDeleted, autoSummarize = false
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<null | "meeting" | "audio">(null);
   const [summary, setSummary] = useState<string | null>(null);
+  const [notes, setNotes] = useState("");
+  const [flash, setFlash] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("summary");
+  const flashTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     let alive = true;
@@ -28,6 +65,7 @@ export function MeetingDetailView({ id, onBack, onDeleted, autoSummarize = false
         setMeeting(r.meeting);
         setSegments(r.segments);
         setSummary(r.summary);
+        setNotes(r.notes ?? "");
         setTitle(r.meeting.title);
       })
       .catch((e) => alive && setLoadError(errorMessage(e, "Couldn't open this meeting.")));
@@ -35,6 +73,37 @@ export function MeetingDetailView({ id, onBack, onDeleted, autoSummarize = false
       alive = false;
     };
   }, [id]);
+
+  /** Scrolls to a source and highlights it for a moment. */
+  const jumpTo = (src: AskSource) => {
+    let target: string | null = null;
+    setTab(src.kind === "notes" ? "notes" : src.kind === "summary" ? "summary" : "transcript");
+    if (src.kind === "notes") target = "notes-section";
+    else if (src.kind === "summary") target = "summary-section";
+    else if (src.startMs !== null) {
+      let best: SegmentRow | undefined;
+      for (const seg of segments) if (seg.startMs <= src.startMs) best = seg;
+      target = `seg-${(best ?? segments[0])?.id}`;
+    }
+    if (!target) return;
+    const goal = target;
+    setFlash(goal);
+    // Wait a frame for the tab to show before scrolling.
+    window.setTimeout(() => document.getElementById(goal)?.scrollIntoView({ behavior: "smooth", block: "center" }), 30);
+    window.clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(() => setFlash(null), 2500);
+  };
+  const flashCls = (key: string) => (flash === key ? "rounded-xl ring-2 ring-primary ring-offset-2 ring-offset-bg" : "");
+
+  // Opened from an Ask answer: go to the source once the meeting has loaded.
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focus || focused.current || !meeting) return;
+    focused.current = true;
+    window.setTimeout(() => jumpTo(focus), 50);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, meeting]);
+  useEffect(() => () => window.clearTimeout(flashTimer.current), []);
 
   const saveTitle = async () => {
     const t = title.trim();
@@ -107,9 +176,25 @@ export function MeetingDetailView({ id, onBack, onDeleted, autoSummarize = false
   const openFolder = () =>
     api.openRecordingsFolder().catch((e) => toast.error(errorMessage(e, "Couldn't open the recordings folder.")));
 
+  const tabs: Array<{ id: Tab; label: string; Icon: typeof ScrollText; badge?: string }> = [
+    { id: "summary", label: "Summary", Icon: ScrollText, badge: summary ? undefined : "not written" },
+    { id: "transcript", label: "Transcript", Icon: FileText, badge: segments.length ? String(segments.length) : undefined },
+    { id: "notes", label: "Notes", Icon: NotebookPen, badge: notes.trim() ? "•" : undefined },
+    { id: "ask", label: "Ask", Icon: MessageCircleQuestionMark },
+    { id: "email", label: "Email", Icon: Mail },
+  ];
+  const onTabKey = (e: React.KeyboardEvent) => {
+    const i = tabs.findIndex((t) => t.id === tab);
+    if (e.key === "ArrowRight") setTab(tabs[(i + 1) % tabs.length].id);
+    else if (e.key === "ArrowLeft") setTab(tabs[(i - 1 + tabs.length) % tabs.length].id);
+    else return;
+    e.preventDefault();
+  };
+  const speakerCount = new Set(segments.map((s) => s.speaker).filter(Boolean)).size;
+
   return (
-    <div className="max-w-3xl">
-      <button onClick={onBack} className="mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-ink">
+    <div className="max-w-4xl">
+      <button onClick={onBack} className="mb-3 inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-ink">
         <ArrowLeft className="size-4" aria-hidden /> All meetings
       </button>
       {loadError ? (
@@ -118,76 +203,162 @@ export function MeetingDetailView({ id, onBack, onDeleted, autoSummarize = false
         <p className="text-muted">Loading…</p>
       ) : (
         <>
-          <label htmlFor="mt" className="sr-only">Meeting title</label>
-          <input
-            id="mt"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            onBlur={saveTitle}
-            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-            className="w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-2xl font-semibold hover:border-line focus:border-line focus:bg-surface"
-          />
-          <p className="mt-1 px-2 text-sm text-muted">
-            {formatDateTime(meeting.startedAt)} · {formatDuration(meeting.durationMs)}
-            {meeting.status === "interrupted" && " · Interrupted (the app closed before this meeting was finished)"}
-            {" · "}
-            {deletesOn(meeting.startedAt, RETENTION_DAYS)} (automatic)
-            {meeting.audioPath === "" && " · Audio deleted"}
-          </p>
-          <div className="my-5 flex flex-wrap gap-2">
-            <Button onClick={copy}><Copy className="size-4" aria-hidden />Copy</Button>
-            <Button onClick={() => exportAs("txt")}><FileDown className="size-4" aria-hidden />Export .txt</Button>
-            <Button onClick={() => exportAs("md")}><FileDown className="size-4" aria-hidden />Export .md</Button>
-            <Button onClick={openFolder}><FolderOpen className="size-4" aria-hidden />Open recordings folder</Button>
-            <span className="ml-auto" />
-            {meeting.audioPath !== "" && (
-              <Button variant="ghost" className="!text-danger" onClick={() => setConfirming("audio")}>
-                <VolumeX className="size-4" aria-hidden />Delete audio now
-              </Button>
-            )}
-            <Button variant="ghost" className="!text-danger" onClick={() => setConfirming("meeting")}>
-              <Trash2 className="size-4" aria-hidden />Delete
-            </Button>
-          </div>
-          {confirming && (
-            <div role="alertdialog" aria-label="Confirm delete" className="mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-danger bg-surface p-4 text-sm">
-              <p className="flex-1">
-                {confirming === "meeting"
-                  ? "Delete this meeting, its transcript, minutes and audio recording? This can't be undone."
-                  : "Delete the audio recording now? The transcript and minutes stay; speaker clips and Identify speakers won't work any more. This can't be undone."}
-              </p>
-              <Button onClick={() => setConfirming(null)}>Keep it</Button>
-              <Button variant="danger" onClick={confirming === "meeting" ? remove : removeAudio}>Delete</Button>
-            </div>
-          )}
-          {segments.length > 0 && (
-            <FixNameCard
-              meetingId={id}
-              onFixed={(s, segs) => {
-                setSummary(s);
-                setSegments(segs);
-              }}
+          <Card className="mb-4 !p-4">
+            <label htmlFor="mt" className="sr-only">Meeting title</label>
+            <input
+              id="mt"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              onBlur={saveTitle}
+              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+              title="Click to rename"
+              className="-mx-2 w-full rounded-lg border border-transparent bg-transparent px-2 py-1 text-2xl font-semibold hover:border-line focus:border-line focus:bg-bg"
             />
-          )}
-          <SpeakersPanel meetingId={id} segments={segments} onSegments={setSegments} hasAudio={meeting.audioPath !== ""} />
-          <SummaryCard meetingId={id} template={meeting.template} summary={summary} hasTranscript={segments.length > 0} onSummary={setSummary} autoStart={autoSummarize && !summary && segments.length > 0} />
-          {summary && <EmailCard key={id} meetingId={id} summary={summary} segments={segments} />}
-          <Card>
-            <h2 className="mb-3 text-sm font-semibold">Transcript</h2>
-            {segments.length === 0 ? (
-              <p className="text-sm text-muted">No speech was transcribed in this meeting.</p>
-            ) : (
-              <div className="space-y-2">
-                {segments.map((s) => (
-                  <p key={s.id} className="text-[15px] leading-relaxed">
-                    <span className="mr-2 font-mono text-xs text-muted">{formatStamp(s.startMs)}</span>
-                <SpeakerTag name={s.speaker} />
-                    {s.text}
-                  </p>
-                ))}
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-muted">
+              <span className="inline-flex items-center gap-1.5"><CalendarDays className="size-4" aria-hidden />{formatDateTime(meeting.startedAt)}</span>
+              <span className="inline-flex items-center gap-1.5"><Clock className="size-4" aria-hidden />{formatDuration(meeting.durationMs)}</span>
+              {speakerCount > 0 && (
+                <span className="inline-flex items-center gap-1.5"><Users className="size-4" aria-hidden />{speakerCount} {speakerCount === 1 ? "speaker" : "speakers"}</span>
+              )}
+              <span className="inline-flex items-center gap-1.5" title="Every meeting is deleted automatically 21 days after it was recorded">
+                <Timer className="size-4" aria-hidden />{deletesOn(meeting.startedAt, RETENTION_DAYS)}
+              </span>
+              {meeting.status === "interrupted" && (
+                <span className="rounded-md bg-tint px-2 py-0.5 text-xs font-semibold text-danger" title="The app closed before this meeting was finished">Interrupted</span>
+              )}
+              {meeting.audioPath === "" && <span className="rounded-md bg-tint px-2 py-0.5 text-xs font-semibold">Audio deleted</span>}
+            </div>
+            <div className="mt-4 flex flex-wrap gap-2 border-t border-line pt-3">
+              <Button onClick={copy}><Copy className="size-4" aria-hidden />Copy</Button>
+              <Button onClick={() => exportAs("txt")}><FileDown className="size-4" aria-hidden />.txt</Button>
+              <Button onClick={() => exportAs("md")}><FileDown className="size-4" aria-hidden />.md</Button>
+              <Button variant="ghost" onClick={openFolder} title="Open recordings folder"><FolderOpen className="size-4" aria-hidden />Recordings folder</Button>
+              <span className="ml-auto" />
+              {meeting.audioPath !== "" && (
+                <Button variant="ghost" className="!text-danger" onClick={() => setConfirming("audio")}>
+                  <VolumeX className="size-4" aria-hidden />Delete audio
+                </Button>
+              )}
+              <Button variant="ghost" className="!text-danger" onClick={() => setConfirming("meeting")}>
+                <Trash2 className="size-4" aria-hidden />Delete
+              </Button>
+            </div>
+            {confirming && (
+              <div role="alertdialog" aria-label="Confirm delete" className="mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-danger bg-bg p-4 text-sm">
+                <p className="flex-1">
+                  {confirming === "meeting"
+                    ? "Delete this meeting, its transcript, notes, minutes and audio recording? This can't be undone."
+                    : "Delete the audio recording now? The transcript and minutes stay; speaker clips and Identify speakers won't work any more. This can't be undone."}
+                </p>
+                <Button onClick={() => setConfirming(null)}>Keep it</Button>
+                <Button variant="danger" onClick={confirming === "meeting" ? remove : removeAudio}>Delete</Button>
               </div>
             )}
           </Card>
+
+          <div role="tablist" aria-label="Meeting" onKeyDown={onTabKey} className="sticky -top-6 z-10 -mx-1 mb-4 flex gap-1 overflow-x-auto overflow-y-hidden border-b border-line bg-bg px-1 pt-2">
+            {tabs.map(({ id: t, label, Icon, badge }) => {
+              const on = tab === t;
+              return (
+                <button
+                  key={t}
+                  role="tab"
+                  id={`tab-${t}`}
+                  aria-selected={on}
+                  aria-controls={`panel-${t}`}
+                  tabIndex={on ? 0 : -1}
+                  onClick={() => setTab(t)}
+                  className={`-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium transition ${
+                    on ? "border-primary text-primary" : "border-transparent text-muted hover:text-ink"
+                  }`}
+                >
+                  <Icon className="size-4" aria-hidden />
+                  {label}
+                  {badge && (
+                    <span className={`rounded-full px-1.5 text-xs ${on ? "bg-tint text-primary" : "bg-tint text-muted"}`}>{badge}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Panels stay mounted (hidden) so work in progress — a summary being written, an answer,
+              unsaved notes — survives switching tabs. */}
+          <div role="tabpanel" id="panel-summary" aria-labelledby="tab-summary" hidden={tab !== "summary"}>
+            <div id="summary-section" className={`scroll-mt-16 ${flashCls("summary-section")}`}>
+              <SummaryCard
+                meetingId={id}
+                template={meeting.template}
+                summary={summary}
+                hasTranscript={segments.length > 0 || notes.trim() !== ""}
+                onSummary={setSummary}
+                autoStart={autoSummarize && !summary && (segments.length > 0 || notes.trim() !== "")}
+              />
+            </div>
+            {segments.length > 0 && (
+              <FixNameCard
+                meetingId={id}
+                onFixed={(s, segs) => {
+                  setSummary(s);
+                  setSegments(segs);
+                }}
+              />
+            )}
+          </div>
+
+          <div role="tabpanel" id="panel-transcript" aria-labelledby="tab-transcript" hidden={tab !== "transcript"}>
+            <SpeakersPanel meetingId={id} segments={segments} onSegments={setSegments} hasAudio={meeting.audioPath !== ""} />
+            <Card>
+              {segments.length === 0 ? (
+                <p className="text-sm text-muted">No speech was transcribed in this meeting.</p>
+              ) : (
+                <div className="space-y-1">
+                  {segments.map((s, i) => {
+                    const newSpeaker = i === 0 || segments[i - 1].speaker !== s.speaker;
+                    return (
+                      <div
+                        key={s.id}
+                        id={`seg-${s.id}`}
+                        className={`flex scroll-mt-16 gap-3 rounded-md px-2 py-1 text-[15px] leading-relaxed transition-colors ${newSpeaker && i > 0 ? "mt-3" : ""} ${
+                          flash === `seg-${s.id}` ? "bg-tint ring-2 ring-primary" : "hover:bg-tint/60"
+                        }`}
+                      >
+                        <span className="w-14 shrink-0 pt-0.5 font-mono text-xs text-muted">{formatStamp(s.startMs)}</span>
+                        <p className="min-w-0 flex-1">
+                          {newSpeaker && s.speaker && (
+                            <span className="mb-0.5 block">
+                              <SpeakerTag name={s.speaker} />
+                            </span>
+                          )}
+                          {s.text}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Card>
+          </div>
+
+          <div role="tabpanel" id="panel-notes" aria-labelledby="tab-notes" hidden={tab !== "notes"}>
+            <div id="notes-section" className={`scroll-mt-16 ${flashCls("notes-section")}`}>
+              <NotesCard meetingId={id} notes={notes} onNotes={setNotes} />
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-ask" aria-labelledby="tab-ask" hidden={tab !== "ask"}>
+            <AskPanel meetingId={id} onOpenSource={jumpTo} />
+          </div>
+
+          <div role="tabpanel" id="panel-email" aria-labelledby="tab-email" hidden={tab !== "email"}>
+            {summary ? (
+              <EmailCard key={id} meetingId={id} summary={summary} segments={segments} />
+            ) : (
+              <Card>
+                <p className="text-sm text-muted">Emails are drafted from the points in the summary. Write the summary first (Summary tab).</p>
+              </Card>
+            )}
+          </div>
         </>
       )}
     </div>

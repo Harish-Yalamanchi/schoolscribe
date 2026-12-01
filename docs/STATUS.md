@@ -1,4 +1,79 @@
-# SummaryAI — build status (28 Nov 2026, v0.4.0)
+# SummaryAI — build status (1 Dec 2026, v0.4.0 + unreleased features)
+
+## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
+Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):
+`%USERPROFILE%\summaryai-target\release\bundle\nsis\SummaryAI_0.5.0_x64-setup.exe` (11.2 MiB, unsigned,
+per-user; same bundled DLLs as 0.4.0). Not yet installed or tried from the installer. Written from scratch (clean room). No new
+settings, no cloud services, no new dependencies; default models unchanged (Parakeet v3, Gemma 4 E2B).
+
+| Feature | Where | State |
+|---|---|---|
+| Clean transcript text: sound tags ("[Music]", "(laughs)"), subtitle boilerplate ("Thanks for watching", "Subtitles by…"), runaway repeats (4+ in a row → one); "Thank you." / "Bye." style one-liners dropped only when the segment is very quiet (< ≈ -42 dBFS) | `sa-stt/src/clean.rs`, applied to every live segment and draft | done; 5 tests |
+| You / Others as two tracks: mic and call audio each get their own VAD, one shared Parakeet (no extra model RAM). Call lines = "Others"; mic lines = "You" once 1 s of call audio was heard, otherwise unlabelled. WAV is still the same mix | `sa-audio` (`AudioChunk.mic/.system`), `sa-stt` `LiveTranscriber::push_track`, `src/labels.rs`, `src/session.rs` | done; tests |
+| Speaker leak removal: 10 ms loudness of mic vs call, best correlation over -100…+400 ms delay; ≥ 0.6 → held until the call track has the same moment; dropped if ≥ 50 % of its words repeat nearby Others lines, or (no Others text) correlation ≥ 0.9. Lines of ≤ 2 words are never dropped | `src/leak.rs` | done; 6 tests + real-speech test (below) |
+| Live drafts: greyed, italic "being said now" text per track every 1.5 s (last ≤ 8 s of the open speech); never saved; skipped when audio is queued or a line just finished; a mic draft that looks like call leak isn't shown | `sa-stt` `draft()`, `session.rs` (`transcript-draft` event), `src/lib/live.ts`, `RecordView.tsx` | done; tests |
+| Notes: box beside the live transcript, saved to the meeting 1 s after typing stops and again on Stop; Notes card on each meeting page (autosave); notes go into the summary prompt with the transcript (capped at 1,000 tokens); a meeting with notes but no transcript can be summarised | `sa-store` v6 `notes` table (deleted with the meeting), `save_notes`, `NotesCard.tsx`, `sa-summary` `summarize(.., notes, ..)` | done; tests |
+| Ask: one meeting (card on the meeting page) or all kept meetings (new **Ask** item in the sidebar). Local summary model only, never while recording. Passages from transcript / notes / minutes; everything if it fits 12,000 chars, otherwise BM25 best matches (+ minutes). Answers cite [n]; invalid citations are removed; clicking a number or source opens the meeting at that transcript line, the notes or the minutes | `sa-summary/src/ask.rs`, `ask_meetings` (commands.rs), `AskPanel.tsx`, `App.tsx` | done; 7 tests + real Gemma test |
+
+**v0.5.1 (owner request, 1 Dec) — installer `SummaryAI_0.5.1_x64-setup.exe` (11.2 MiB, same folder),
+not yet installed or tried:**
+- **Speaker name suggestions** (`src/lib/speakerNames.ts`, Speakers panel): after "Identify speakers"
+  (Speaker 1, 2… from voices, as before) or for "Others", names are suggested from what was said —
+  self-introductions ("I'm Priya", "my name is…", "this is Mrs Lee", "Jordan here"; strong) and being
+  addressed ("Thanks, Priya" / "Priya, could you…" / "…, Sam?") followed by that speaker's reply
+  (weak, needs two). Shown as "Is Speaker 1 Priya? [Use Priya] [×]" with the line it came from; never
+  applied automatically; one name per speaker. 4 TS tests.
+- **Meeting page redesign** (`MeetingDetailView.tsx`): header card (title, date · length · speakers ·
+  deletes-on, Copy/.txt/.md, delete actions) and tabs **Summary · Transcript · Notes · Ask · Email**
+  (sticky, arrow keys, panels stay mounted so work survives tab switches). Transcript groups lines by
+  speaker; Speakers panel sits on the Transcript tab, Fix a name on the Summary tab. Ask sources switch
+  to the right tab and highlight the line. Checked in the browser with sample data (not real meetings).
+- TS tests now 25 passed; typecheck and build clean.
+
+**After 0.5.1 (owner request, 1 Dec) — not in any installer yet:**
+- Email drafts open on **Colleague** (listed first); Parent/carer still has the name check.
+- Simpler recording notice. New default: "Hi everyone, is it OK if I record this meeting? It helps me take
+  good notes. The recording stays on my laptop, isn't shared with anyone, and is deleted after 21 days.
+  Just let me know if you'd rather I didn't." A saved notice still equal to the old default moves to
+  the new one; a teacher's own wording is kept (test). Notice screen: "Let everyone know first", tick
+  "I've told everyone, and nobody minded."
+- **Mac (Apple Silicon only) — prepared, never built or run:**
+  - Audio: cpal 0.18 records Mac system audio through a Core Audio process tap (macOS 14.2+), so
+    `sa-audio` is unchanged; minimum macOS set to 14.2.
+  - sherpa-onnx linked statically on Mac (no dylibs to bundle); `windows-sys` is Windows-only.
+  - Keep-awake via `/usr/bin/caffeinate -i -w <pid>`; free disk space via `statvfs`. Not on Mac yet:
+    free-RAM check before the summary model (skipped), below-normal priority while summarising,
+    mic-activity hints (`sa-detect` says Unknown).
+  - Bundle: `tauri.windows.conf.json` (NSIS + DLLs), `tauri.macos.conf.json` (.app + .dmg, ad-hoc
+    signed, not notarised), `Info.plist` (microphone + system-audio permission texts).
+  - Build: `.github/workflows/macos.yml` on GitHub's Apple Silicon runner (`macos-14`), manual start
+    only; uploads the .dmg. Needs the code pushed to GitHub (the repo is private; macOS runner minutes
+    count 10× on GitHub's free plan). Cross-building from Windows isn't possible (llama.cpp and
+    sherpa-onnx need Apple's SDK).
+- Windows: `cargo test --workspace` 105 passed; tsc clean; TS tests 25 passed; build OK.
+
+Tests: `cargo test --workspace` **104 passed**, 0 failed, 6 ignored (need models; run by hand below), no
+warnings; `npx tsc --noEmit` clean; `npm run test:ts` **21 passed**; `npm run build` passes.
+
+Real-model checks (1 Dec, this laptop):
+- **Transcription + drafts** (`sa-stt` `integration_transcribe`, Windows TTS sample, 27 s): 5 correct
+  lines; drafts every 1.5 s from the first second, corrected by the final line; the loud "Thank you." kept.
+- **Leak removal** (`summaryai` `integration_real_speech_leak`): call = TTS voice, mic = the same audio
+  150 ms later at ¼ level + hiss, then a second voice on the mic alone. Correlation 0.98–0.997 for the
+  leak; all 4 leaked lines dropped; the second voice's lines kept; the leaked "Thank you." (2 words)
+  kept by the short-reply rule. Idealised (no room echo, no speaker distortion).
+- **Ask with Gemma 4 E2B** (`sa-summary` `integration_ask`): answerable question → cited answer in
+  8 s, but it missed that Priya had volunteered (said "two more staff still needed"); unanswerable
+  question → "I couldn't find that in the meetings." in 6 s.
+- Test exes need the bundled ONNX Runtime: copy the DLLs from
+  `summaryai-target\sherpa-onnx-prebuilt\…\lib\` into `summaryai-target\debug\deps\` (Windows' old
+  System32 `onnxruntime.dll` 1.17 otherwise crashes the test).
+
+Not verified yet:
+- The new UI clicked through in the running app (notes box, drafts, Ask page, source jumps).
+- A real Teams/Zoom call through laptop speakers (real echo), and with headphones.
+- CPU on a weak laptop with two tracks + drafts during a call (drafts back off when audio queues).
+- Exports (.txt/.md/Copy) do **not** include notes yet — owner to decide.
 
 ## v0.4.0 (28 Nov) — safety features, built and reviewed
 Branch `v0.4-safety-features`. Research round table + two code-review passes (OpenRouter, ≈ US$0.95 in

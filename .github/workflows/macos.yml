@@ -1,0 +1,44 @@
+# Builds the SummaryAI Mac app (Apple Silicon: M1/M2/M3/M4; not Intel Macs).
+# Runs only when started by hand: GitHub → Actions → "Mac build (Apple Silicon)" → Run workflow.
+# The .dmg appears under the run's "Artifacts". It is ad-hoc signed, not notarised: on the Mac,
+# right-click the app → Open the first time (or System Settings → Privacy & Security → Open Anyway).
+name: Mac build (Apple Silicon)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-14 # Apple Silicon (arm64) runner
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Install the UI's packages
+        run: npm install
+
+      - name: Rust tests
+        working-directory: src-tauri
+        # First Mac runs: report test failures but still produce the app to try.
+        continue-on-error: true
+        run: cargo test --workspace
+
+      - name: Build the app and .dmg
+        run: npx tauri build --target aarch64-apple-darwin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SummaryAI-mac-apple-silicon
+          path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error

@@ -48,7 +48,7 @@ pub struct Store {
     conn: Mutex<Connection>,
 }
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const MEETING_COLS: &str = "id, title, started_at, ended_at, duration_ms, audio_path, status, template";
 
@@ -145,6 +145,20 @@ fn migrate(conn: &Connection) -> anyhow::Result<()> {
              COMMIT;",
         )
         .context("applying database migration v5")?;
+    }
+    if version < 6 {
+        // The teacher's own notes for a meeting (typed while recording or afterwards).
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS notes (
+                 meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+                 text TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             PRAGMA user_version = 6;
+             COMMIT;",
+        )
+        .context("applying database migration v6")?;
     }
     Ok(())
 }
@@ -390,6 +404,29 @@ impl Store {
         };
         tx.commit()?;
         Ok((changed, lines))
+    }
+
+    /// Saves (replaces) the meeting's notes. Empty notes remove the row.
+    pub fn save_notes(&self, meeting_id: &str, text: &str) -> anyhow::Result<()> {
+        let conn = self.lock();
+        if text.trim().is_empty() {
+            conn.execute("DELETE FROM notes WHERE meeting_id = ?1", [meeting_id])?;
+            return Ok(());
+        }
+        conn.execute(
+            "INSERT INTO notes (meeting_id, text, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(meeting_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+            params![meeting_id, text, Local::now().to_rfc3339()],
+        )
+        .with_context(|| format!("saving notes (meeting {meeting_id} may not exist)"))?;
+        Ok(())
+    }
+
+    pub fn notes(&self, meeting_id: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .lock()
+            .query_row("SELECT text FROM notes WHERE meeting_id = ?1", [meeting_id], |r| r.get(0))
+            .optional()?)
     }
 
     pub fn summary(&self, meeting_id: &str) -> anyhow::Result<Option<String>> {
@@ -651,6 +688,23 @@ mod tests {
         let p = dir.path().join("t.db");
         drop(Store::open(&p).unwrap());
         drop(Store::open(&p).unwrap()); // must not re-run migrations
+    }
+
+    #[test]
+    fn notes_save_replace_clear_and_cascade() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("t.db")).unwrap();
+        let m = s.create_meeting("Staff", "a.wav").unwrap();
+        assert_eq!(s.notes(&m.id).unwrap(), None);
+        s.save_notes(&m.id, "Ask Sam about buses").unwrap();
+        s.save_notes(&m.id, "Ask Sam about buses\nBook hall").unwrap();
+        assert_eq!(s.notes(&m.id).unwrap().as_deref(), Some("Ask Sam about buses\nBook hall"));
+        s.save_notes(&m.id, "   ").unwrap();
+        assert_eq!(s.notes(&m.id).unwrap(), None, "empty notes are removed");
+        s.save_notes(&m.id, "kept").unwrap();
+        assert!(s.save_notes("no-such-meeting", "x").is_err());
+        s.delete_meeting(&m.id).unwrap();
+        assert_eq!(s.notes(&m.id).unwrap(), None);
     }
 
     #[test]

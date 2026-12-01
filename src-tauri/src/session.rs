@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use sa_audio::{AudioChunk, Capture, CaptureConfig};
 use sa_store::{Meeting, Store};
-use sa_stt::LiveTranscriber;
+use sa_stt::{LiveTranscriber, Track};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
@@ -22,6 +22,8 @@ pub struct LiveSegment {
     pub end_ms: u64,
     pub text: String,
     pub speaker: Option<String>,
+    /// "mic" | "call"
+    pub track: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,7 +101,7 @@ impl Session {
             let problems = capture.problem_feed();
             std::thread::Builder::new()
                 .name("summaryai-session".into())
-                .spawn(move || run_worker(app, store, transcriber, rx, problems, meeting_id, recordings_dir, keep_awake))
+                .spawn(move || run_worker(app, store, transcriber, rx, problems, meeting_id, recordings_dir, keep_awake, capture_system))
                 .context("Could not start the transcription thread")?
         };
 
@@ -160,6 +162,90 @@ impl Session {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveDraft {
+    pub meeting_id: String,
+    /// "mic" | "call": each track has at most one draft at a time.
+    pub track: &'static str,
+    pub speaker: Option<String>,
+    pub start_ms: u64,
+    /// Empty = the speech finished; remove this track's draft.
+    pub text: String,
+}
+
+/// How often the speech still in progress is shown as a greyed draft.
+const DRAFT_EVERY: Duration = Duration::from_millis(1_500);
+
+fn track_name(t: Track) -> &'static str {
+    match t {
+        Track::Mic => "mic",
+        Track::Call => "call",
+    }
+}
+
+fn track_index(t: Track) -> usize {
+    match t {
+        Track::Mic => 0,
+        Track::Call => 1,
+    }
+}
+
+/// Saves finished lines. Others lines first (the leak check compares against them), then mic lines.
+struct Saver<'a> {
+    app: &'a AppHandle,
+    store: &'a Store,
+    meeting_id: &'a str,
+    activity: crate::labels::CallActivity,
+    envelope: crate::leak::Envelope,
+    guard: crate::leak::LeakGuard,
+    leaks_dropped: usize,
+}
+
+impl Saver<'_> {
+    fn save(&self, s: sa_stt::Segment, speaker: Option<&str>) {
+        if let Err(e) = self.store.add_segment(self.meeting_id, s.start_ms, s.end_ms, &s.text, speaker) {
+            log::error!("could not save segment: {e:#}");
+        }
+        let _ = self.app.emit(
+            "segment",
+            LiveSegment {
+                meeting_id: self.meeting_id.to_string(),
+                start_ms: s.start_ms,
+                end_ms: s.end_ms,
+                text: s.text,
+                speaker: speaker.map(str::to_string),
+                track: track_name(s.track),
+            },
+        );
+    }
+
+    fn handle(&mut self, segments: Vec<sa_stt::Segment>, now_ms: u64, finishing: bool) {
+        let (call, mic): (Vec<_>, Vec<_>) = segments.into_iter().partition(|s| s.track == Track::Call);
+        for s in call {
+            self.guard.on_others(&s);
+            self.save(s, self.activity.label(Track::Call));
+        }
+        for s in mic {
+            if !self.activity.heard() {
+                self.save(s, None); // in-room meeting (or the call hasn't started): no leak possible
+                continue;
+            }
+            let similarity = self.envelope.similarity(s.start_ms, s.end_ms);
+            if let Some(keep) = self.guard.on_mic(s, similarity) {
+                self.save(keep, self.activity.label(Track::Mic));
+            }
+        }
+        for outcome in self.guard.release(now_ms, finishing) {
+            match outcome {
+                crate::leak::Outcome::Keep(s) => self.save(s, self.activity.label(Track::Mic)),
+                crate::leak::Outcome::Dropped => self.leaks_dropped += 1,
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_worker(
     app: AppHandle,
     store: Arc<Store>,
@@ -169,6 +255,7 @@ fn run_worker(
     meeting_id: String,
     recordings_dir: PathBuf,
     keep_awake: bool,
+    two_tracks: bool,
 ) {
     let _awake = keep_awake.then(KeepAwake::new);
     let mut silence = MicSilenceWatch::default();
@@ -177,20 +264,19 @@ fn run_worker(
     let mut low_disk_warned = false;
     let mut transcribe_failed = false;
 
-    let mut activity = crate::labels::CallActivity::default();
-    let mut timeline_ms: u64 = 0; // the transcriber's clock (matches the WAV)
-    let save = |segments: Vec<sa_stt::Segment>, activity: &crate::labels::CallActivity| {
-        for s in segments {
-            let speaker = activity.label(s.start_ms, s.end_ms);
-            if let Err(e) = store.add_segment(&meeting_id, s.start_ms, s.end_ms, &s.text, speaker) {
-                log::error!("could not save segment: {e:#}");
-            }
-            let _ = app.emit(
-                "segment",
-                LiveSegment { meeting_id: meeting_id.clone(), start_ms: s.start_ms, end_ms: s.end_ms, text: s.text, speaker: speaker.map(str::to_string) },
-            );
-        }
+    let mut saver = Saver {
+        app: &app,
+        store: &store,
+        meeting_id: &meeting_id,
+        activity: Default::default(),
+        envelope: Default::default(),
+        guard: Default::default(),
+        leaks_dropped: 0,
     };
+    let mut last_draft = Instant::now();
+    let mut draft_shown = [false, false]; // [mic, call]
+    let mut timeline_ms: u64 = 0; // the transcriber's clock (matches the WAV)
+    let tracks: &[Track] = if two_tracks { &[Track::Mic, Track::Call] } else { &[Track::Mic] };
 
     let mut behind_warned = false;
     for chunk in rx.iter() {
@@ -203,6 +289,7 @@ fn run_worker(
             // Keep transcript timestamps in step with the WAV after live audio was skipped.
             let skipped_ms = (chunk.skipped_samples as u64 * 1000) / sa_audio::SAMPLE_RATE as u64;
             transcriber.advance_time(skipped_ms);
+            saver.envelope.skip(skipped_ms);
             timeline_ms += skipped_ms;
             if !behind_warned {
                 behind_warned = true;
@@ -231,27 +318,80 @@ fn run_worker(
             }
         }
 
-        activity.record(timeline_ms, timeline_ms + chunk_ms, chunk.system_rms);
+        saver.activity.record(chunk_ms, chunk.system_rms);
+        saver.envelope.push(&chunk.mic, &chunk.system);
         timeline_ms += chunk_ms;
 
         if transcribe_failed {
             continue; // keep recording audio even if transcription broke
         }
-        match transcriber.push(&chunk.samples) {
-            Ok(segments) => save(segments, &activity),
-            Err(e) => {
-                transcribe_failed = true;
-                warn(&app, "transcriber-error", format!("Live transcription stopped ({e:#}). The audio is still being recorded."));
+        let mut pushed = Vec::new();
+        let mut failure = None;
+        for &t in tracks {
+            let audio = if t == Track::Mic { &chunk.mic } else { &chunk.system };
+            match transcriber.push_track(t, audio) {
+                Ok(segs) => pushed.extend(segs),
+                Err(e) => failure = Some(e),
+            }
+        }
+        if let Some(e) = failure {
+            transcribe_failed = true;
+            warn(&app, "transcriber-error", format!("Live transcription stopped ({e:#}). The audio is still being recorded."));
+            continue;
+        }
+        let finished_now = !pushed.is_empty();
+        saver.handle(pushed, timeline_ms, false);
+
+        // Greyed "being said now" text, never saved. Skipped while audio is waiting to be transcribed.
+        for &t in tracks {
+            if draft_shown[track_index(t)] && !transcriber.speech_open(t) {
+                draft_shown[track_index(t)] = false;
+                emit_draft(&app, &meeting_id, t, None, 0, String::new());
+            }
+        }
+        if !finished_now && rx.is_empty() && last_draft.elapsed() >= DRAFT_EVERY {
+            last_draft = Instant::now();
+            for &t in tracks {
+                match transcriber.draft(t) {
+                    Ok(Some(d)) => {
+                        // Don't show the call leaking into the mic as "You".
+                        if t == Track::Mic
+                            && saver.activity.heard()
+                            && saver.envelope.similarity(d.start_ms, d.end_ms).is_some_and(|s| s >= crate::leak::SUSPECT)
+                        {
+                            continue;
+                        }
+                        draft_shown[track_index(t)] = true;
+                        emit_draft(&app, &meeting_id, t, saver.activity.label(t), d.start_ms, d.text);
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::warn!("live draft failed: {e:#}"),
+                }
             }
         }
     }
 
     if !transcribe_failed {
         match transcriber.finish() {
-            Ok(segments) => save(segments, &activity),
+            Ok(segments) => saver.handle(segments, timeline_ms, true),
             Err(e) => log::error!("final transcription flush failed: {e:#}"),
         }
     }
+    for t in [Track::Mic, Track::Call] {
+        if draft_shown[track_index(t)] {
+            emit_draft(&app, &meeting_id, t, None, 0, String::new());
+        }
+    }
+    if saver.leaks_dropped > 0 {
+        log::info!("removed {} line(s) of call audio picked up by the microphone", saver.leaks_dropped);
+    }
+}
+
+fn emit_draft(app: &AppHandle, meeting_id: &str, t: Track, speaker: Option<&str>, start_ms: u64, text: String) {
+    let _ = app.emit(
+        "transcript-draft",
+        LiveDraft { meeting_id: meeting_id.to_string(), track: track_name(t), speaker: speaker.map(str::to_string), start_ms, text },
+    );
 }
 
 /// "2026-11-27_14-05_Staff meeting.wav" with characters Windows doesn't allow removed.

@@ -2,9 +2,13 @@
 
 use std::path::Path;
 
-/// Keeps Windows from sleeping while alive. The flag is per-thread, so create it on the thread
-/// that lives for the whole recording (the session worker).
-pub struct KeepAwake;
+/// Keeps the computer from sleeping while alive. On Windows the flag is per-thread, so create it
+/// on the thread that lives for the whole recording (the session worker). On macOS it runs the
+/// system's own `caffeinate -i -w <our pid>`, which also ends by itself if SummaryAI quits.
+pub struct KeepAwake {
+    #[cfg(target_os = "macos")]
+    child: Option<std::process::Child>,
+}
 
 impl KeepAwake {
     pub fn new() -> Self {
@@ -15,7 +19,20 @@ impl KeepAwake {
             };
             SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
         }
-        KeepAwake
+        #[cfg(target_os = "macos")]
+        let awake = KeepAwake {
+            child: std::process::Command::new("/usr/bin/caffeinate")
+                .args(["-i", "-w", &std::process::id().to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| log::warn!("could not keep the Mac awake: {e}"))
+                .ok(),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let awake = KeepAwake {};
+        awake
     }
 }
 
@@ -25,6 +42,11 @@ impl Drop for KeepAwake {
         unsafe {
             use windows_sys::Win32::System::Power::{ES_CONTINUOUS, SetThreadExecutionState};
             SetThreadExecutionState(ES_CONTINUOUS);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
         }
     }
 }
@@ -47,7 +69,22 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
         };
         if ok != 0 { Some(free) } else { None }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let mut probe = dir;
+        while !probe.exists() {
+            probe = probe.parent()?;
+        }
+        let c = std::ffi::CString::new(probe.as_os_str().as_bytes()).ok()?;
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0 {
+            Some(st.f_bavail as u64 * st.f_frsize as u64)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = dir;
         None

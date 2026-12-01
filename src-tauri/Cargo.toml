@@ -1,6 +1,6 @@
 [package]
 name = "summaryai"
-version = "0.4.0"
+version = "0.5.1"
 description = "SummaryAI - private, on-device meeting notes"
 authors = ["SummaryAI contributors"]
 edition = "2024"
@@ -40,7 +40,12 @@ crossbeam-channel.workspace = true
 tokio = { version = "1.54.1", features = ["rt", "sync", "fs", "io-util", "macros", "time"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 uuid = { version = "1.29.3", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_Security"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 
 # llama.cpp is unusably slow unoptimised; build it optimised even in dev builds.
 [profile.dev.package.llama-cpp-sys-2]

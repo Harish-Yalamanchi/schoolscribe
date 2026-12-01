@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SummaryAI",
-  "version": "0.4.0",
+  "version": "0.5.1",
   "identifier": "com.summaryai.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -38,21 +38,8 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "windows": {
-      "nsis": {
-        "installMode": "currentUser"
-      }
-    },
     "resources": {
-      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
-      "dlls/msvcp140_1.dll": "msvcp140_1.dll",
-      "dlls/msvcp140.dll": "msvcp140.dll",
-      "dlls/onnxruntime_providers_shared.dll": "onnxruntime_providers_shared.dll",
-      "dlls/onnxruntime.dll": "onnxruntime.dll",
-      "dlls/sherpa-onnx-c-api.dll": "sherpa-onnx-c-api.dll",
-      "dlls/sherpa-onnx-cxx-api.dll": "sherpa-onnx-cxx-api.dll",
-      "dlls/vcruntime140_1.dll": "vcruntime140_1.dll",
-      "dlls/vcruntime140.dll": "vcruntime140.dll"
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
     }
   }
 }

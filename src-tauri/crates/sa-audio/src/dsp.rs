@@ -132,6 +132,9 @@ pub struct Mixed {
     pub samples: Vec<f32>,
     pub mic_rms: f32,
     pub system_rms: f32,
+    /// The two sources before mixing (same length as `samples`), for per-source transcription.
+    pub mic: Vec<f32>,
+    pub system: Vec<f32>,
 }
 
 /// Take `n` samples from the front of each source (the mic is the master clock). A source
@@ -155,7 +158,7 @@ pub fn mix_block(mic: &mut Vec<f32>, sys: &mut Vec<f32>, n: usize) -> Mixed {
         .zip(&sys_part)
         .map(|(a, b)| soft_limit(a + b))
         .collect();
-    Mixed { samples, mic_rms: rms(&mic_part), system_rms: rms(&sys_part) }
+    Mixed { samples, mic_rms: rms(&mic_part), system_rms: rms(&sys_part), mic: mic_part, system: sys_part }
 }
 
 #[inline]
@@ -276,6 +279,9 @@ mod tests {
         assert_eq!(m.samples.len(), 100);
         assert!((m.samples[0] - 0.3).abs() < 1e-6);
         assert_eq!(m.samples[99], 0.1);
+        // Each source is also kept on its own, same length, padded the same way.
+        assert_eq!((m.mic.len(), m.system.len()), (100, 100));
+        assert_eq!((m.mic[0], m.system[0], m.system[50]), (0.1, 0.2, 0.0));
         // Surplus stays queued
         let mut mic = vec![0.0; 10];
         let mut sys = vec![0.1; 30];

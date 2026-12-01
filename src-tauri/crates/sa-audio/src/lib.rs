@@ -4,7 +4,7 @@
 //! - `list_microphones()` lists input devices, flags virtual ones, and marks the one we'd pick by default.
 //! - `Capture::start` opens the microphone and (optionally) system audio via WASAPI loopback,
 //!   resamples both to 16 kHz mono, mixes them, appends the mix to a crash-safe WAV file and sends
-//!   the mix in ~100 ms `AudioChunk`s on `tx` for live transcription.
+//!   the mix plus each source on its own in ~100 ms `AudioChunk`s on `tx` for live transcription.
 //! - `pause`/`resume` stop/restart writing + sending (streams may stay open).
 //! - `stop` closes the streams, finalises the WAV and returns its path.
 
@@ -35,7 +35,7 @@ const FLUSH_EVERY: Duration = Duration::from_secs(5);
 /// Maximum system-audio backlog (samples at 16 kHz) kept while waiting for the mic clock.
 const MAX_SYS_BACKLOG: usize = 8_000;
 
-/// ~100 ms of 16 kHz mono audio (mic + system mixed), plus the loudness of each source in this chunk.
+/// ~100 ms of 16 kHz mono audio (mic + system mixed, and each source alone), plus the loudness of each source in this chunk.
 #[derive(Debug, Clone)]
 pub struct AudioChunk {
     pub samples: Vec<f32>,
@@ -43,6 +43,10 @@ pub struct AudioChunk {
     pub mic_rms: f32,
     /// RMS of the system/loopback signal in this chunk (0.0..=1.0). 0 if system audio is off.
     pub system_rms: f32,
+    /// The microphone alone (same length as `samples`), for transcribing it as its own track.
+    pub mic: Vec<f32>,
+    /// The system/loopback audio alone (same length as `samples`; zeros if system audio is off).
+    pub system: Vec<f32>,
     /// Samples written to the WAV but NOT sent live just before this chunk (the receiver was full).
     /// The consumer should advance its timeline by this much so timestamps match the WAV.
     pub skipped_samples: usize,
@@ -118,7 +122,7 @@ fn pick_mic(wanted: Option<&str>) -> Result<(Device, String)> {
     let mut devices = input_devices()?;
     if devices.is_empty() {
         return Err(anyhow!(
-            "No microphone was found. Plug one in or check Windows Settings > Privacy > Microphone."
+            "No microphone was found. Plug one in, or allow microphone access (Windows: Settings > Privacy > Microphone; Mac: System Settings > Privacy & Security > Microphone)."
         ));
     }
     if let Some(w) = wanted {
@@ -345,6 +349,8 @@ impl Worker {
             samples: mixed.samples,
             mic_rms: mixed.mic_rms,
             system_rms: mixed.system_rms,
+            mic: mixed.mic,
+            system: mixed.system,
             skipped_samples: self.dropped,
         };
         match self.tx.try_send(chunk) {
@@ -496,7 +502,7 @@ impl Capture {
                         .default_input_config()
                         .map_err(|e| anyhow!("Could not read the settings of \"{mic_name}\": {e}"))?;
                     let (mic_stream, mic_rate) = open_stream(&mic_dev, &sc, mb, "microphone")
-                        .with_context(|| format!("Could not open the microphone \"{mic_name}\". Is another app using it exclusively, or is access blocked in Windows privacy settings?"))?;
+                        .with_context(|| format!("Could not open the microphone \"{mic_name}\". Is another app using it exclusively, or is microphone access blocked in your computer's privacy settings?"))?;
                     let mut streams = vec![mic_stream];
                     let mut sys_rate = None;
                     let mut sys_name: Option<String> = None;

@@ -3,6 +3,7 @@
 mod commands;
 mod guard;
 mod labels;
+mod leak;
 #[cfg(test)]
 mod privacy_check;
 mod retention;
@@ -228,6 +229,8 @@ pub fn run() {
             commands::save_settings,
             commands::rename_speaker,
             commands::cancel_summary_model_download,
+            commands::save_notes,
+            commands::ask_meetings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SummaryAI");

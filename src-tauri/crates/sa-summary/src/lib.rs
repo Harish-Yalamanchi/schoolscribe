@@ -4,6 +4,7 @@
 //! owns `Summarizer`), thread count is capped by the caller, and long transcripts are summarised in
 //! chunks so the context (and its memory) stays small.
 
+pub mod ask;
 pub mod download;
 pub mod email;
 pub mod templates;
@@ -30,6 +31,8 @@ const MAX_NEW_TOKENS: usize = 800;
 const SINGLE_PASS_TOKENS: usize = 5500;
 const CHUNK_TOKENS: usize = 3500;
 const NOTES_MAX_TOKENS: usize = 250;
+/// The teacher's typed notes sent with the final pass (longer notes are cut, with a marker).
+const TEACHER_NOTES_MAX_TOKENS: usize = 1000;
 
 pub fn model_path(app_data: &Path) -> PathBuf {
     app_data.join("models").join("summary").join(MODEL_FILE)
@@ -72,20 +75,23 @@ impl Summarizer {
         Ok(Self { model, threads: threads.clamp(1, 4) })
     }
 
-    /// Markdown summary. Blocking; checks `cancel` between tokens.
+    /// Markdown summary from the transcript plus the teacher's own notes (if any). Blocking;
+    /// checks `cancel` between tokens.
     pub fn summarize(
         &self,
         title: &str,
         transcript: &str,
+        notes: Option<&str>,
         template: Option<&str>,
         cancel: &AtomicBool,
         on_progress: &mut dyn FnMut(Progress),
     ) -> anyhow::Result<String> {
         let transcript = transcript.trim();
-        if transcript.is_empty() {
-            bail!("This meeting has no transcript to summarise.");
-        }
         let count = |s: &str| self.count_tokens(s);
+        let notes = notes.map(str::trim).filter(|n| !n.is_empty()).map(|n| cut_to_tokens(n, TEACHER_NOTES_MAX_TOKENS, &count));
+        if transcript.is_empty() && notes.is_none() {
+            bail!("This meeting has no transcript or notes to summarise.");
+        }
         let source = if count(transcript) <= SINGLE_PASS_TOKENS {
             transcript.to_string()
         } else {
@@ -114,7 +120,7 @@ impl Summarizer {
             joined
         };
         on_progress(Progress { stage: "writing".into(), done: 0, total: 1 });
-        let out = self.generate(&summary_prompt(title, &source, templates::by_id(template)), MAX_NEW_TOKENS, cancel)?;
+        let out = self.generate(&summary_prompt(title, &source, notes.as_deref(), templates::by_id(template)), MAX_NEW_TOKENS, cancel)?;
         on_progress(Progress { stage: "writing".into(), done: 1, total: 1 });
         Ok(out)
     }
@@ -210,15 +216,39 @@ const RULES: &str = "You write minutes for meetings in Australian schools. Use A
 Only use facts stated in the transcript; never invent names, dates or decisions. Keep people's names \
 exactly as written in the transcript. If a section has nothing, write \"Not discussed.\"";
 
-fn summary_prompt(title: &str, source: &str, template: &templates::Template) -> String {
+fn summary_prompt(title: &str, source: &str, notes: Option<&str>, template: &templates::Template) -> String {
     let note = if template.note.is_empty() { String::new() } else { format!("{}\n", template.note) };
+    let teacher_notes = match notes {
+        Some(n) => format!(
+            "\nNotes the teacher typed during the meeting (their own words; use them together with the \
+transcript, and prefer their spelling of names):\n---\n{n}\n---"
+        ),
+        None => String::new(),
+    };
+    let source = if source.trim().is_empty() { "(no transcript)" } else { source };
     format!(
         "{RULES}\n{note}\nThis is a {kind}. Write the minutes for the meeting \"{title}\" from the material below, \
 in Markdown with exactly these sections:\n{sections}\n\
-Material (transcript lines are \"[mm:ss] speaker: text\"):\n---\n{source}\n---",
+Material (transcript lines are \"[mm:ss] speaker: text\"):\n---\n{source}\n---{teacher_notes}",
         kind = template.name.to_lowercase(),
         sections = template.sections_prompt(),
     )
+}
+
+/// The start of `text` within `max_tokens` (cut on a line or word boundary), marked if cut.
+fn cut_to_tokens(text: &str, max_tokens: usize, count: &dyn Fn(&str) -> usize) -> String {
+    if count(text) <= max_tokens {
+        return text.to_string();
+    }
+    let (mut out, mut used) = (String::new(), 0);
+    for word in text.split_inclusive(char::is_whitespace) {
+        used += count(word);
+        if used > max_tokens {
+            break;
+        }
+        out.push_str(word);
+    }
+    format!("{} […notes cut for length]", out.trim_end())
 }
 
 fn notes_prompt(title: &str, chunk: &str, part: usize, parts: usize) -> String {
@@ -302,6 +332,20 @@ mod tests {
     }
 
     #[test]
+    fn teacher_notes_go_into_the_prompt_and_are_capped() {
+        let t = templates::by_id(None);
+        let p = summary_prompt("Staff", "[00:01] You: hello", Some("Ask Priya about buses"), t);
+        assert!(p.contains("Ask Priya about buses") && p.contains("[00:01] You: hello"));
+        let p = summary_prompt("Staff", "[00:01] You: hello", None, t);
+        assert!(!p.contains("Notes the teacher typed"));
+        let p = summary_prompt("Staff", "", Some("Only notes"), t);
+        assert!(p.contains("(no transcript)") && p.contains("Only notes"));
+        let count = |s: &str| s.split_whitespace().count();
+        assert_eq!(cut_to_tokens("one two three", 5, &count), "one two three");
+        assert_eq!(cut_to_tokens("one two three four", 2, &count), "one two […notes cut for length]");
+    }
+
+    #[test]
     fn strips_thinking() {
         assert_eq!(clean_output("<think>hmm</think>\n## Overview\nHi"), "## Overview\nHi");
         assert_eq!(clean_output("  ## Overview  "), "## Overview");
@@ -342,6 +386,37 @@ mod tests {
         }
     }
 
+    /// Needs the model: SA_SUMMARY_MODEL=<path to gguf>. Asks two questions about a small meeting:
+    /// one answerable (must cite a real source) and one not (must say it couldn't find it).
+    #[test]
+    #[ignore]
+    fn integration_ask() {
+        let model = std::env::var("SA_SUMMARY_MODEL").expect("SA_SUMMARY_MODEL");
+        let s = Summarizer::load(Path::new(&model), 4).unwrap();
+        let cancel = AtomicBool::new(false);
+        let lines = [
+            (0, "You", "Okay, first item is the Year 7 museum excursion."),
+            (6_000, "Others", "The bus company confirmed Friday the 14th, leaving at 9 am."),
+            (14_000, "Others", "We still need two more staff to supervise."),
+            (21_000, "You", "Priya said she can come, so we need one more."),
+            (30_000, "Others", "Next, reports are due to the office by the 28th."),
+        ];
+        let material = ask::Material {
+            meeting_id: "m1",
+            label: "Staff meeting (Tue 24 Nov)",
+            lines: lines.iter().map(|&(ms, who, text)| ask::Line { start_ms: ms, speaker: Some(who), text }).collect(),
+            notes: Some("Ask the office about permission notes for the excursion"),
+            summary: None,
+        };
+        for q in ["When is the museum excursion and who is supervising?", "What did we decide about the canteen roster?"] {
+            let sources = ask::select(ask::passages(&material), q, ask::BUDGET_CHARS);
+            let t = std::time::Instant::now();
+            let raw = s.write(&ask::prompt(q, &sources), ask::ANSWER_MAX_TOKENS, 0.2, &cancel).unwrap();
+            let answer = ask::clean_answer(&raw, sources.len());
+            println!("--- {q} ({:.1}s, {} sources)\n{answer}\ncited: {:?}", t.elapsed().as_secs_f32(), sources.len(), ask::cited(&answer, sources.len()));
+        }
+    }
+
     /// Needs the model: SA_SUMMARY_MODEL=<path to gguf>, SA_TRANSCRIPT=<txt file>.
     #[test]
     #[ignore]
@@ -351,7 +426,7 @@ mod tests {
         let t = std::time::Instant::now();
         let s = Summarizer::load(Path::new(&model), 4).unwrap();
         let out = s
-            .summarize("Year 7 staff meeting", &text, None, &AtomicBool::new(false), &mut |p| println!("{p:?}"))
+            .summarize("Year 7 staff meeting", &text, None, None, &AtomicBool::new(false), &mut |p| println!("{p:?}"))
             .unwrap();
         println!("--- {:.1}s\n{out}", t.elapsed().as_secs_f32());
         assert!(out.contains("## Overview"));

@@ -39,7 +39,8 @@ export function RecordView({
 }) {
   const models = useModels();
   const toast = useToast();
-  const { rec, active, segments, levels, warning, dismissWarning, start, pause, resume, busy } = useRecording();
+  const { rec, active, segments, drafts, notes, setNotes, notesState, levels, warning, dismissWarning, start, pause, resume, busy } =
+    useRecording();
   const [title, setTitle] = useState("");
   const [mics, setMics] = useState<DeviceInfo[]>([]);
   const { settings } = useSettings();
@@ -82,7 +83,7 @@ export function RecordView({
         setMics(l);
         setMic(pickDefaultMic(l));
       })
-      .catch(() => alive && toast.error("Couldn't list your microphones. Check that one is plugged in and allowed in Windows privacy settings."))
+      .catch(() => alive && toast.error("Couldn't list your microphones. Check that one is plugged in and allowed in your computer's privacy settings."))
       .finally(() => alive && setMicsLoaded(true));
     return () => {
       alive = false;
@@ -100,7 +101,7 @@ export function RecordView({
   useLayoutEffect(() => {
     const el = listRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [segments]);
+  }, [segments, drafts]);
 
   const warningBanner = warning && (
     <div role="alert" className="mb-4 flex items-start gap-3 rounded-lg border border-line border-l-4 border-l-danger bg-surface p-3 text-sm">
@@ -234,25 +235,51 @@ export function RecordView({
         <Meter label="Call audio" value={levels.system} />
         {rec.micName && <p className="text-xs text-muted">Using: {rec.micName}</p>}
       </Card>
-      <Card className="flex min-h-0 flex-1 flex-col !p-0">
-        <h2 className="border-b border-line px-5 py-3 text-sm font-semibold">
-          Live transcript
-          <span className="ml-2 text-xs font-normal text-muted">Names are often misheard; you can fix them after the meeting.</span>
-        </h2>
-        <div ref={listRef} onScroll={onScroll} className="flex-1 space-y-2 overflow-y-auto px-5 py-4" aria-live="off">
-          {segments.length === 0 ? (
-            <p className="text-sm text-muted">{paused ? "Paused." : "Listening… text appears here a few seconds after people speak."}</p>
-          ) : (
-            segments.map((s, i) => (
-              <p key={`${s.startMs}-${i}`} className="text-[15px] leading-relaxed">
-                <span className="mr-2 font-mono text-xs text-muted">{formatStamp(s.startMs)}</span>
-                <SpeakerTag name={s.speaker} />
-                {s.text}
-              </p>
-            ))
-          )}
-        </div>
-      </Card>
+      <div className="flex min-h-0 flex-1 gap-4">
+        <Card className="flex min-h-0 min-w-0 flex-[3] flex-col !p-0">
+          <h2 className="border-b border-line px-5 py-3 text-sm font-semibold">
+            Live transcript
+            <span className="ml-2 text-xs font-normal text-muted">Names are often misheard; you can fix them after the meeting.</span>
+          </h2>
+          <div ref={listRef} onScroll={onScroll} className="flex-1 space-y-2 overflow-y-auto px-5 py-4" aria-live="off">
+            {segments.length === 0 && drafts.length === 0 ? (
+              <p className="text-sm text-muted">{paused ? "Paused." : "Listening… text appears here a few seconds after people speak."}</p>
+            ) : (
+              <>
+                {segments.map((s, i) => (
+                  <p key={`${s.startMs}-${s.track}-${i}`} className="text-[15px] leading-relaxed">
+                    <span className="mr-2 font-mono text-xs text-muted">{formatStamp(s.startMs)}</span>
+                    <SpeakerTag name={s.speaker} />
+                    {s.text}
+                  </p>
+                ))}
+                {drafts.map((d) => (
+                  <p key={`draft-${d.track}`} className="text-[15px] italic leading-relaxed text-muted" title="Being said now; the final text replaces this">
+                    <span className="mr-2 font-mono text-xs not-italic">{formatStamp(d.startMs)}</span>
+                    <SpeakerTag name={d.speaker} />
+                    {d.text}…
+                  </p>
+                ))}
+              </>
+            )}
+          </div>
+        </Card>
+        <Card className="flex min-h-0 min-w-[220px] flex-[2] flex-col !p-0">
+          <h2 className="flex items-center justify-between border-b border-line px-5 py-3 text-sm font-semibold">
+            <label htmlFor="live-notes">Your notes</label>
+            <span className={`text-xs font-normal ${notesState === "error" ? "text-danger" : "text-muted"}`} aria-live="polite">
+              {notesState === "saving" ? "Saving…" : notesState === "error" ? "Not saved — retrying when you type" : notes ? "Saved with this meeting" : ""}
+            </span>
+          </h2>
+          <textarea
+            id="live-notes"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Type notes as you go. They're saved with the meeting and given to the summary model with the transcript."
+            className="min-h-0 flex-1 resize-none rounded-b-xl bg-transparent px-5 py-4 text-[15px] leading-relaxed placeholder:text-muted focus:outline-none"
+          />
+        </Card>
+      </div>
     </div>
   );
 }

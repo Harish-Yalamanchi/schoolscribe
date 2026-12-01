@@ -34,7 +34,7 @@ export function NoticeScreen({
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(script);
-      toast.success("Notice copied. Paste it into the call chat.");
+      toast.success("Copied. Paste it into the chat.");
     } catch {
       toast.error("Couldn't copy the notice.");
     }
@@ -53,8 +53,8 @@ export function NoticeScreen({
             <MicOff className="size-7 text-muted" aria-hidden />
           </span>
           <div>
-            <h1 id="notice-title" className="text-3xl font-bold">Recording is off. Tell everyone first.</h1>
-            <p className="mt-1 text-muted">Read this out, and paste it into the call chat for anyone online.</p>
+            <h1 id="notice-title" className="text-3xl font-bold">Let everyone know first</h1>
+            <p className="mt-1 text-muted">Read this out. If anyone is joining online, paste it in the chat too.</p>
           </div>
         </div>
 
@@ -63,9 +63,9 @@ export function NoticeScreen({
         <div className="flex flex-wrap gap-2">
           <Button onClick={copy}>
             <Copy className="size-4" aria-hidden />
-            Copy for the call chat
+            Copy for the chat
           </Button>
-          <span className="self-center text-xs text-muted">You can change this wording in Settings.</span>
+          <span className="self-center text-xs text-muted">You can change these words in Settings.</span>
         </div>
 
         <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-surface p-4">
@@ -77,7 +77,7 @@ export function NoticeScreen({
             className="mt-1 size-6 shrink-0 accent-primary"
           />
           <span className="text-base font-medium">
-            I have told everyone in the room and on the call that I'm recording, and nobody objected.
+            I've told everyone, and nobody minded.
           </span>
         </label>
 
@@ -89,8 +89,7 @@ export function NoticeScreen({
           </Button>
         </div>
         <p className="text-xs text-muted">
-          This confirmation is for one recording and lasts 2 minutes. It is not proof of consent; follow your
-          school's recording policy.
+          This tick is for this recording only. Please follow your school's rules on recording.
         </p>
       </div>
     </div>

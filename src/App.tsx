@@ -1,4 +1,7 @@
 import { useState } from "react";
+import type { AskSource } from "./api";
+import { AskPanel } from "./components/AskPanel";
+import { PageTitle } from "./components/ui";
 import { RecordingBar } from "./components/RecordingBar";
 import { MicHintBanner } from "./components/MicHintBanner";
 import { Sidebar, type View } from "./components/Sidebar";
@@ -17,12 +20,21 @@ function Shell() {
   const [autoSummaryFor, setAutoSummaryFor] = useState<string | null>(null);
   const [view, setView] = useState<View>("record");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [focus, setFocus] = useState<AskSource | null>(null);
   const [listKey, setListKey] = useState(0);
   const [wantNotice, setWantNotice] = useState(false);
 
   const navigate = (v: View) => {
     setView(v);
     setOpenId(null);
+    setFocus(null);
+  };
+
+  /** A source in an Ask answer was clicked: open its meeting at that place. */
+  const openSource = (s: AskSource) => {
+    setView("meetings");
+    setFocus(s);
+    setOpenId(s.meetingId);
   };
 
   const handleStop = async () => {
@@ -32,6 +44,7 @@ function Shell() {
       setListKey((k) => k + 1);
       setView("meetings");
       setAutoSummaryFor(settings?.autoSummary ? m.id : null);
+      setFocus(null);
       setOpenId(m.id);
     }
   };
@@ -55,10 +68,14 @@ function Shell() {
           {view === "meetings" &&
             (openId ? (
               <MeetingDetailView
-                key={openId}
+                key={`${openId}-${focus?.n ?? ""}-${focus?.kind ?? ""}-${focus?.startMs ?? ""}`}
                 id={openId}
+                focus={focus?.meetingId === openId ? focus : null}
                 autoSummarize={autoSummaryFor === openId}
-                onBack={() => setOpenId(null)}
+                onBack={() => {
+                  setOpenId(null);
+                  setFocus(null);
+                }}
                 onDeleted={() => {
                   setListKey((k) => k + 1);
                   setOpenId(null);
@@ -67,6 +84,11 @@ function Shell() {
             ) : (
               <MeetingsView refreshKey={listKey} onOpen={setOpenId} />
             ))}
+          {/* Kept mounted so answers stay while you look at a source and come back. */}
+          <div className={view === "ask" ? "max-w-3xl" : "hidden"}>
+            <PageTitle>Ask</PageTitle>
+            <AskPanel meetingId={null} onOpenSource={openSource} />
+          </div>
           {view === "settings" && <SettingsView />}
         </main>
       </div>

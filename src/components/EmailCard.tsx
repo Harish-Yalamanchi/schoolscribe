@@ -8,8 +8,8 @@ import { useSettings } from "../lib/settings";
 import { canAlwaysAllow, checkNames, knownNamesFrom, REASON_TEXT, unapproved, type Flag } from "../lib/nameCheck";
 
 const AUDIENCES: { id: Audience; label: string }[] = [
-  { id: "parent", label: "Parent/carer" },
   { id: "colleague", label: "Colleague" },
+  { id: "parent", label: "Parent/carer" },
   { id: "leadership", label: "Leadership" },
 ];
 
@@ -27,7 +27,7 @@ export function EmailCard({ meetingId, summary, segments }: { meetingId: string;
   const { settings, update } = useSettings();
   const [points, setPoints] = useState<SummaryPoint[]>([]);
   const [ticked, setTicked] = useState<Set<number>>(new Set());
-  const [audience, setAudience] = useState<Audience>("parent");
+  const [audience, setAudience] = useState<Audience>("colleague");
   const [child, setChild] = useState("");
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState<string | null>(null);

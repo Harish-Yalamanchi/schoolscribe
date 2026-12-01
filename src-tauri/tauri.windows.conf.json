@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": [
+      "nsis"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "resources": {
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+      "dlls/msvcp140_1.dll": "msvcp140_1.dll",
+      "dlls/msvcp140.dll": "msvcp140.dll",
+      "dlls/onnxruntime_providers_shared.dll": "onnxruntime_providers_shared.dll",
+      "dlls/onnxruntime.dll": "onnxruntime.dll",
+      "dlls/sherpa-onnx-c-api.dll": "sherpa-onnx-c-api.dll",
+      "dlls/sherpa-onnx-cxx-api.dll": "sherpa-onnx-cxx-api.dll",
+      "dlls/vcruntime140_1.dll": "vcruntime140_1.dll",
+      "dlls/vcruntime140.dll": "vcruntime140.dll"
+    }
+  }
+}

@@ -48,12 +48,43 @@ export interface RecordingState {
   micName: string | null;
 }
 
+export type TrackName = "mic" | "call";
+
 export interface LiveSegment {
   meetingId: string;
   startMs: number;
   endMs: number;
   text: string;
   speaker: string | null;
+  /** Which audio it came from: the microphone or the call. */
+  track: TrackName;
+}
+
+/** Greyed "being said now" text; never saved. Empty text = that track's draft is over. */
+export interface LiveDraft {
+  meetingId: string;
+  track: TrackName;
+  speaker: string | null;
+  startMs: number;
+  text: string;
+}
+
+export type AskSourceKind = "transcript" | "notes" | "summary";
+
+export interface AskSource {
+  /** The number the answer cites, e.g. 2 for "[2]". */
+  n: number;
+  meetingId: string;
+  label: string;
+  kind: AskSourceKind;
+  startMs: number | null;
+  text: string;
+}
+
+export interface AskAnswer {
+  answer: string;
+  /** Only the sources the answer cites. */
+  sources: AskSource[];
 }
 
 export interface Levels {
@@ -168,7 +199,11 @@ export const api = {
 
   listMeetings: () => invoke<Meeting[]>("list_meetings"),
   getMeeting: (id: string) =>
-    invoke<{ meeting: Meeting; segments: SegmentRow[]; summary: string | null }>("get_meeting", { id }),
+    invoke<{ meeting: Meeting; segments: SegmentRow[]; summary: string | null; notes: string | null }>("get_meeting", { id }),
+  /** Saves the teacher's notes (also while recording). Empty text removes them. */
+  saveNotes: (id: string, text: string) => invoke<void>("save_notes", { id, text }),
+  /** Asks the local summary model about one meeting, or all kept meetings when meetingId is null. */
+  askMeetings: (question: string, meetingId: string | null) => invoke<AskAnswer>("ask_meetings", { question, meetingId }),
   summaryStatus: () => invoke<SummaryStatus>("summary_status"),
   /** Writes (or rewrites) the meeting's summary; resolves with the Markdown. Minutes for long meetings. */
   summarizeMeeting: (id: string) => invoke<string>("summarize_meeting", { id }),
@@ -211,6 +246,8 @@ export const api = {
 export const events = {
   onSegment: (cb: (s: LiveSegment) => void): Promise<UnlistenFn> =>
     listen<LiveSegment>("segment", (e) => cb(e.payload)),
+  onDraft: (cb: (d: LiveDraft) => void): Promise<UnlistenFn> =>
+    listen<LiveDraft>("transcript-draft", (e) => cb(e.payload)),
   onLevels: (cb: (l: Levels) => void): Promise<UnlistenFn> => listen<Levels>("levels", (e) => cb(e.payload)),
   onRecordingState: (cb: (s: RecordingState) => void): Promise<UnlistenFn> =>
     listen<RecordingState>("recording-state", (e) => cb(e.payload)),

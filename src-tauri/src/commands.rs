@@ -244,6 +244,7 @@ pub struct MeetingWithSegments {
     meeting: Meeting,
     segments: Vec<SegmentRow>,
     summary: Option<String>,
+    notes: Option<String>,
 }
 
 #[tauri::command(async)]
@@ -251,7 +252,20 @@ pub fn get_meeting(state: State<'_, AppState>, id: String) -> Result<MeetingWith
     let meeting = state.store.get_meeting(&id).map_err(err)?.ok_or("That meeting no longer exists.")?;
     let segments = state.store.segments(&id).map_err(err)?;
     let summary = state.store.summary(&id).map_err(err)?;
-    Ok(MeetingWithSegments { meeting, segments, summary })
+    let notes = state.store.notes(&id).map_err(err)?;
+    Ok(MeetingWithSegments { meeting, segments, summary, notes })
+}
+
+/// Longest notes accepted (about 30 pages of typing).
+const NOTES_MAX_CHARS: usize = 100_000;
+
+/// Saves the teacher's notes for a meeting (also while it is being recorded). Empty = no notes.
+#[tauri::command(async)]
+pub fn save_notes(state: State<'_, AppState>, id: String, text: String) -> Result<(), String> {
+    if text.chars().count() > NOTES_MAX_CHARS {
+        return Err("These notes are too long to save.".into());
+    }
+    state.store.save_notes(&id, &text).map_err(err)
 }
 
 #[tauri::command(async)]
@@ -389,6 +403,10 @@ async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<
                 ));
             }
         }
+        let notes = state.store.notes(id).map_err(err)?;
+        if transcript.trim().is_empty() && notes.as_deref().is_none_or(|n| n.trim().is_empty()) {
+            return Err("This meeting has no transcript or notes to summarise.".into());
+        }
         let model_path = sa_summary::model_path(&state.app_data);
         let progress_app = app.clone();
         let cancel = std::sync::Arc::clone(&state.cancel_summary);
@@ -398,7 +416,7 @@ async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<
             let threads = (cores / 2).clamp(1, 4) as i32;
             let _ = progress_app.emit("summary-progress", sa_summary::Progress { stage: "loading".into(), done: 0, total: 1 });
             let summarizer = sa_summary::Summarizer::load(&model_path, threads)?;
-            let out = summarizer.summarize(&meeting.title, &transcript, meeting.template.as_deref(), &cancel, &mut |p| {
+            let out = summarizer.summarize(&meeting.title, &transcript, notes.as_deref(), meeting.template.as_deref(), &cancel, &mut |p| {
                 let _ = progress_app.emit("summary-progress", p);
             });
             drop(summarizer); // free the ~3 GB model straight away
@@ -717,8 +735,17 @@ async fn with_model<T: Send + 'static>(
     state: &AppState,
     job: impl FnOnce(&sa_summary::Summarizer, &AtomicBool) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, String> {
+    with_model_for(state, "Emails are drafted", job).await
+}
+
+/// `what` starts the "not while recording" message, e.g. "Emails are drafted".
+async fn with_model_for<T: Send + 'static>(
+    state: &AppState,
+    what: &str,
+    job: impl FnOnce(&sa_summary::Summarizer, &AtomicBool) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
     if state.is_recording() {
-        return Err("Emails are drafted after the recording has stopped, so your laptop stays responsive during the meeting.".into());
+        return Err(format!("{what} after the recording has stopped, so your laptop stays responsive during the meeting."));
     }
     if state.summarizing.swap(true, Ordering::SeqCst) {
         return Err("The summary model is busy; please wait for it to finish.".into());
@@ -866,4 +893,124 @@ pub fn fix_name(state: State<'_, AppState>, id: String, wrong: String, right: St
         summary_changed,
         lines_changed,
     })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ask: questions about one meeting or all kept meetings, answered by the local model with sources
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskSource {
+    /// The number the answer cites, e.g. 2 for "[2]".
+    n: usize,
+    meeting_id: String,
+    label: String,
+    kind: sa_summary::ask::SourceKind,
+    start_ms: Option<u64>,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskAnswer {
+    answer: String,
+    /// Only the sources the answer cites, in the order first cited.
+    sources: Vec<AskSource>,
+}
+
+/// "Staff meeting (Tue 24 Nov)"
+fn meeting_label(m: &Meeting) -> String {
+    match chrono::DateTime::parse_from_rfc3339(&m.started_at) {
+        Ok(d) => format!("{} ({})", m.title, d.format("%a %-d %b")),
+        Err(_) => m.title.clone(),
+    }
+}
+
+/// Builds the numbered sources for a question (all kept meetings when `meeting_id` is None).
+/// A meeting that is still being recorded is left out.
+fn ask_sources(store: &Store, meeting_id: Option<&str>, question: &str) -> anyhow::Result<Vec<sa_summary::ask::Passage>> {
+    use sa_summary::ask;
+    let meetings: Vec<Meeting> = match meeting_id {
+        Some(id) => store.get_meeting(id)?.into_iter().collect(),
+        None => store.list_meetings()?,
+    };
+    let mut all = Vec::new();
+    for m in meetings.iter().filter(|m| m.status != "recording") {
+        let segments = store.segments(&m.id)?;
+        let notes = store.notes(&m.id)?;
+        let summary = store.summary(&m.id)?;
+        let label = meeting_label(m);
+        let material = ask::Material {
+            meeting_id: &m.id,
+            label: &label,
+            lines: segments.iter().map(|s| ask::Line { start_ms: s.start_ms, speaker: s.speaker.as_deref(), text: &s.text }).collect(),
+            notes: notes.as_deref(),
+            summary: summary.as_deref(),
+        };
+        all.extend(ask::passages(&material));
+    }
+    Ok(ask::select(all, question, ask::BUDGET_CHARS))
+}
+
+/// Answers a question from one meeting (or all kept meetings) with the local summary model only.
+#[tauri::command]
+pub async fn ask_meetings(state: State<'_, AppState>, question: String, meeting_id: Option<String>) -> Result<AskAnswer, String> {
+    use sa_summary::ask;
+    let question = question.trim().to_string();
+    if question.is_empty() {
+        return Err("Type a question first.".into());
+    }
+    if question.chars().count() > ask::MAX_QUESTION_CHARS {
+        return Err("That question is too long; please shorten it.".into());
+    }
+    let store = state.store.clone();
+    let (q, id) = (question.clone(), meeting_id.clone());
+    let sources = blocking(move || ask_sources(&store, id.as_deref(), &q)).await?;
+    if sources.is_empty() {
+        return Err(match meeting_id {
+            Some(_) => "This meeting has no transcript, notes or minutes to search yet.".into(),
+            None => "Nothing in your meetings matches that question. Try other words.".into(),
+        });
+    }
+    let prompt = ask::prompt(&question, &sources);
+    let raw = with_model_for(&state, "Questions are answered", move |m, cancel| m.write(&prompt, ask::ANSWER_MAX_TOKENS, 0.2, cancel)).await?;
+    let answer = ask::clean_answer(&raw, sources.len());
+    if answer.is_empty() {
+        return Err("The model didn't write an answer. Please try again.".into());
+    }
+    let cited = ask::cited(&answer, sources.len());
+    let sources = cited
+        .into_iter()
+        .map(|n| {
+            let p = &sources[n - 1];
+            AskSource { n, meeting_id: p.meeting_id.clone(), label: p.label.clone(), kind: p.kind, start_ms: p.start_ms, text: p.text.clone() }
+        })
+        .collect();
+    Ok(AskAnswer { answer, sources })
+}
+
+#[cfg(test)]
+mod ask_tests {
+    use super::*;
+
+    #[test]
+    fn sources_skip_a_meeting_still_recording_and_cover_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let done = store.create_meeting("Staff", "a.wav").unwrap();
+        store.add_segment(&done.id, 0, 1000, "The museum excursion is on Friday.", Some("Others")).unwrap();
+        store.save_notes(&done.id, "Ask Sam about buses").unwrap();
+        store.finish_meeting(&done.id, 1000).unwrap();
+        let live = store.create_meeting("Live", "b.wav").unwrap();
+        store.add_segment(&live.id, 0, 1000, "Secret live text", None).unwrap();
+
+        let all = ask_sources(&store, None, "excursion").unwrap();
+        assert!(all.iter().all(|p| p.meeting_id == done.id), "the recording meeting is left out");
+        assert!(all.iter().any(|p| p.kind == sa_summary::ask::SourceKind::Notes && p.text.contains("buses")));
+        assert!(all.iter().any(|p| p.label.starts_with("Staff (")));
+        let one = ask_sources(&store, Some(&done.id), "anything").unwrap();
+        assert_eq!(one.len(), 2);
+        assert!(ask_sources(&store, Some("missing"), "x").unwrap().is_empty());
+    }
 }

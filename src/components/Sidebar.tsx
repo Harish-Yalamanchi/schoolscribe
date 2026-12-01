@@ -1,10 +1,11 @@
-import { Mic, FolderOpen, Settings as Cog } from "lucide-react";
+import { Mic, FolderOpen, MessageCircleQuestionMark, Settings as Cog } from "lucide-react";
 
-export type View = "record" | "meetings" | "settings";
+export type View = "record" | "meetings" | "ask" | "settings";
 
 const ITEMS: Array<{ id: View; label: string; Icon: typeof Mic }> = [
   { id: "record", label: "Record", Icon: Mic },
   { id: "meetings", label: "Meetings", Icon: FolderOpen },
+  { id: "ask", label: "Ask", Icon: MessageCircleQuestionMark },
   { id: "settings", label: "Settings", Icon: Cog },
 ];
 
