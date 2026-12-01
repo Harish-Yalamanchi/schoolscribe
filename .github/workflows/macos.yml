@@ -63,12 +63,14 @@ jobs:
           if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
             # Check the certificate opens before the long build, with a clear message if not.
             printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-            if ! openssl pkcs12 -in "$RUNNER_TEMP/cert.p12" -noout -passin env:APPLE_CERTIFICATE_PASSWORD -legacy 2>/dev/null \
-               && ! openssl pkcs12 -in "$RUNNER_TEMP/cert.p12" -noout -passin env:APPLE_CERTIFICATE_PASSWORD 2>/dev/null; then
-              echo "::error::The certificate (APPLE_CERTIFICATE) doesn't open with APPLE_CERTIFICATE_PASSWORD. Re-save both secrets."
-              rm -f "$RUNNER_TEMP/cert.p12"; exit 1
+            echo "certificate file: $(wc -c < "$RUNNER_TEMP/cert.p12") bytes; password: ${#APPLE_CERTIFICATE_PASSWORD} characters"
+            KC="$RUNNER_TEMP/check.keychain-db"
+            security create-keychain -p check "$KC"
+            if ! security import "$RUNNER_TEMP/cert.p12" -k "$KC" -f pkcs12 -P "$APPLE_CERTIFICATE_PASSWORD" -A; then
+              echo "::error::macOS couldn't open the certificate (APPLE_CERTIFICATE) with APPLE_CERTIFICATE_PASSWORD. Re-save both secrets."
+              security delete-keychain "$KC"; rm -f "$RUNNER_TEMP/cert.p12"; exit 1
             fi
-            rm -f "$RUNNER_TEMP/cert.p12"
+            security delete-keychain "$KC"; rm -f "$RUNNER_TEMP/cert.p12"
             echo "::notice::Signing with a Developer ID certificate and notarising with Apple"
             pnpm tauri build --target aarch64-apple-darwin --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$APPLE_SIGNING_IDENTITY\"}}}"
           else
