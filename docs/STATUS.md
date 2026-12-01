@@ -7,8 +7,7 @@ The packages and crates are now named `schoolscribe` too. Because the installer'
 new app: uninstall the old "SummaryAI" afterwards and leave "Delete the application data" unticked.
 New private GitHub repo `Harish-Yalamanchi/schoolscribe` (main = this work); the old
 `Harish-Yalamanchi/summaryai` repo is left as it was. Older sections below were updated to the new name too.
-SchoolScribe 0.6.0 Windows installer: `summaryai-targeteleasebundle
-sisSchoolScribe_0.6.0_x64-setup.exe` (built
+SchoolScribe 0.6.0 Windows installer: `summaryai-target/release/bundle/nsis/SchoolScribe_0.6.0_x64-setup.exe` (built
 before the internal package rename; not yet installed). Mac: first GitHub run compiled and passed all Rust
 tests on Apple Silicon (103), then stopped on a Tauri npm/Rust version mismatch; npm packages now pinned.
 
