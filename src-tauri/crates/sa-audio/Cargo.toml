@@ -2,7 +2,7 @@
 name = "sa-audio"
 version = "0.1.0"
 edition = "2024"
-description = "SummaryAI audio capture: microphone + system (loopback) audio, 16 kHz mono mix, crash-safe WAV"
+description = "SchoolScribe audio capture: microphone + system (loopback) audio, 16 kHz mono mix, crash-safe WAV"
 
 [dependencies]
 anyhow.workspace = true

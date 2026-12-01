@@ -1,4 +1,4 @@
-//! Notices when another app is using a microphone, so SummaryAI can *offer* to record a meeting
+//! Notices when another app is using a microphone, so SchoolScribe can *offer* to record a meeting
 //! and, while recording, *ask* whether to stop when that app stops using the microphone.
 //!
 //! This detects microphone use, not meetings: dictation looks the same as a call. It never starts

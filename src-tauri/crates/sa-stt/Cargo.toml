@@ -2,7 +2,7 @@
 name = "sa-stt"
 version = "0.1.0"
 edition = "2024"
-description = "SummaryAI speech-to-text: Silero VAD + NeMo Parakeet TDT v3 via sherpa-onnx, plus model download"
+description = "SchoolScribe speech-to-text: Silero VAD + NeMo Parakeet TDT v3 via sherpa-onnx, plus model download"
 
 [dependencies]
 anyhow.workspace = true

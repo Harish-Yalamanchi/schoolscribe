@@ -1,4 +1,4 @@
-//! SummaryAI audio capture.
+//! SchoolScribe audio capture.
 //!
 //! CONTRACT (used by the app crate; keep these signatures):
 //! - `list_microphones()` lists input devices, flags virtual ones, and marks the one we'd pick by default.
@@ -60,7 +60,7 @@ pub struct DeviceInfo {
     pub is_system_default: bool,
     /// Looks like a virtual/screen-share device (e.g. "Microphone (Sharing Audio)").
     pub is_virtual: bool,
-    /// The device SummaryAI uses when the user hasn't chosen one.
+    /// The device SchoolScribe uses when the user hasn't chosen one.
     pub is_recommended: bool,
 }
 

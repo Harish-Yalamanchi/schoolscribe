@@ -69,13 +69,13 @@ export function SettingsView() {
                 <p className="text-sm font-medium">Meetings are deleted automatically after {RETENTION_DAYS} days</p>
                 <p className="mt-0.5 text-xs text-muted">
                   The transcript, minutes and audio recording are removed {RETENTION_DAYS} days after the meeting, when
-                  SummaryAI starts and every hour while it is open. Copy or export anything you need to keep into your
+                  SchoolScribe starts and every hour while it is open. Copy or export anything you need to keep into your
                   school's system before then. You can also delete the audio or a whole meeting yourself at any time.
                 </p>
                 {problems.length > 0 && (
                   <div role="alert" className="mt-3 rounded-lg border border-danger p-3 text-xs">
                     <p className="font-medium text-danger">
-                      {problems.length} recording{problems.length > 1 ? "s" : ""} could not be deleted yet. SummaryAI keeps trying every hour.
+                      {problems.length} recording{problems.length > 1 ? "s" : ""} could not be deleted yet. SchoolScribe keeps trying every hour.
                     </p>
                     <ul className="mt-1 list-disc pl-4 text-muted">
                       {problems.slice(0, 5).map((p) => (
@@ -103,13 +103,13 @@ export function SettingsView() {
               <Row
                 id="mic-hints"
                 label="Offer to record when another app uses the microphone"
-                hint="When Teams, Zoom, a browser call or any other app starts using the microphone, SummaryAI asks if you want to record — and asks whether to stop when it stops. It never records or stops by itself. It only looks at which apps use the microphone (Windows sound settings), never at what they hear. Windows only for now."
+                hint="When Teams, Zoom, a browser call or any other app starts using the microphone, SchoolScribe asks if you want to record — and asks whether to stop when it stops. It never records or stops by itself. It only looks at which apps use the microphone (Windows sound settings), never at what they hear. Windows only for now."
                 control={<Toggle id="mic-hints" checked={settings.micActivityHints} onChange={(v) => set({ micActivityHints: v })} />}
               />
               <div className="py-3 last:pb-0">
                 <p className="text-sm font-medium">No internet use except model downloads</p>
                 <p className="mt-0.5 text-xs text-muted">
-                  SummaryAI has no analytics or telemetry. It connects to the internet only when you download its AI
+                  SchoolScribe has no analytics or telemetry. It connects to the internet only when you download its AI
                   models (from github.com). Recordings, transcripts, minutes and emails never leave this laptop.
                 </p>
               </div>
@@ -189,7 +189,7 @@ export function SettingsView() {
       <Card>
         <h2 className="text-lg font-semibold">About</h2>
         <p className="mt-2 text-sm text-muted">
-          SummaryAI 0.4 — private, on-device. Speech: NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0) via sherpa-onnx. Minutes:
+          SchoolScribe 0.5 — private, on-device. Speech: NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0) via sherpa-onnx. Minutes:
           Google Gemma 4 E2B (Apache 2.0) via llama.cpp. Speakers: WeSpeaker ResNet34 (CC-BY-4.0). The microphone is
           chosen automatically (virtual devices are skipped); you can change it on the Record screen.
         </p>

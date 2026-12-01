@@ -1,4 +1,12 @@
-# SummaryAI — build status (1 Dec 2026, v0.4.0 + unreleased features)
+# SchoolScribe (formerly SummaryAI) — build status (1 Dec 2026)
+
+**Renamed to SchoolScribe (1 Dec, owner's choice).** Every visible name changed (window, sidebar,
+installer, Mac app, messages, README). Kept on purpose so nothing is lost or re-downloaded: app id
+`com.summaryai.app` (data folder with models + database), `summaryai.db`, `~/summaryai-recordings`,
+crate/package names. Because the installer's product name changed, Windows sees SchoolScribe as a
+new app: uninstall the old "SummaryAI" afterwards and leave "Delete the application data" unticked.
+New private GitHub repo `Harish-Yalamanchi/schoolscribe` (main = this work); the old
+`Harish-Yalamanchi/summaryai` repo is left as it was. Older sections below keep the old name.
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):

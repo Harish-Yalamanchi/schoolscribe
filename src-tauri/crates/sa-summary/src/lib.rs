@@ -1,4 +1,4 @@
-//! SummaryAI local meeting summaries: llama.cpp (via llama-cpp-2) running Gemma 4 E2B on the CPU.
+//! SchoolScribe local meeting summaries: llama.cpp (via llama-cpp-2) running Gemma 4 E2B on the CPU.
 //!
 //! Light on the laptop: the model is loaded only for a summary and dropped afterwards (the caller
 //! owns `Summarizer`), thread count is capped by the caller, and long transcripts are summarised in

@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>SummaryAI records your meetings to write notes. Everything stays on this Mac.</string>
+  <string>SchoolScribe records your meetings to write notes. Everything stays on this Mac.</string>
   <key>NSAudioCaptureUsageDescription</key>
-  <string>SummaryAI records the other people on your call (Teams, Zoom) so their words are in the notes. Everything stays on this Mac.</string>
+  <string>SchoolScribe records the other people on your call (Teams, Zoom) so their words are in the notes. Everything stays on this Mac.</string>
 </dict>
 </plist>

@@ -1,4 +1,4 @@
-// SummaryAI UI <-> Rust contract. The ONLY file that calls invoke/listen.
+// SchoolScribe UI <-> Rust contract. The ONLY file that calls invoke/listen.
 // Rust side: src-tauri/src/commands.rs (command names are snake_case; args camelCase).
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";

@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Every address SummaryAI may contact. All are one-off model downloads started by the user.
+/// Every address SchoolScribe may contact. All are one-off model downloads started by the user.
 const ALLOWED_URL_PREFIXES: &[&str] = &[
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/",
     "https://github.com/Harish-Yalamanchi/CJC_Meeting/releases/download/",

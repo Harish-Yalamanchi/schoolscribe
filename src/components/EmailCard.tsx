@@ -19,7 +19,7 @@ const TOOLS: { id: EmailTool; label: string }[] = [
   { id: "clarity", label: "Fix clarity" },
 ];
 
-/** Draft an email from ticked points of the minutes. Copy only — SummaryAI never sends email.
+/** Draft an email from ticked points of the minutes. Copy only — SchoolScribe never sends email.
  *  Parent emails: the name check must be cleared and the teacher confirms it only mentions their
  *  child before Copy (or Ctrl+C) works. Approvals reset on any change. */
 export function EmailCard({ meetingId, summary, segments }: { meetingId: string; summary: string; segments: SegmentRow[] }) {
@@ -111,7 +111,7 @@ export function EmailCard({ meetingId, summary, segments }: { meetingId: string;
     if (!canCopy) return;
     try {
       await navigator.clipboard.writeText(draft);
-      toast.success("Email copied. Paste it into your email app — SummaryAI never sends email.");
+      toast.success("Email copied. Paste it into your email app — SchoolScribe never sends email.");
     } catch {
       toast.error("Couldn't copy the email.");
     }
@@ -146,7 +146,7 @@ export function EmailCard({ meetingId, summary, segments }: { meetingId: string;
       <div className="mb-3 flex items-center gap-2">
         <Mail className="size-4 text-muted" aria-hidden />
         <h2 className="text-sm font-semibold">Draft an email</h2>
-        <span className="text-xs text-muted">— copy only; SummaryAI never sends email</span>
+        <span className="text-xs text-muted">— copy only; SchoolScribe never sends email</span>
       </div>
 
       <fieldset className="mb-3">

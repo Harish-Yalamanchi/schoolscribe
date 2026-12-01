@@ -2,7 +2,7 @@
 name = "sa-summary"
 version = "0.1.0"
 edition = "2024"
-description = "SummaryAI local meeting summaries (llama.cpp via llama-cpp-2, Gemma 4 GGUF)"
+description = "SchoolScribe local meeting summaries (llama.cpp via llama-cpp-2, Gemma 4 GGUF)"
 
 [dependencies]
 anyhow.workspace = true

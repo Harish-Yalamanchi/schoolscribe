@@ -1,4 +1,4 @@
-//! SummaryAI speech-to-text.
+//! SchoolScribe speech-to-text.
 //!
 //! CONTRACT (used by the app crate; keep these signatures):
 //! - `models::*` knows where models live under the app data dir, whether they're installed, and

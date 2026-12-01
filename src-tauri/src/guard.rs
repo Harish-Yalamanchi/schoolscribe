@@ -4,7 +4,7 @@ use std::path::Path;
 
 /// Keeps the computer from sleeping while alive. On Windows the flag is per-thread, so create it
 /// on the thread that lives for the whole recording (the session worker). On macOS it runs the
-/// system's own `caffeinate -i -w <our pid>`, which also ends by itself if SummaryAI quits.
+/// system's own `caffeinate -i -w <our pid>`, which also ends by itself if SchoolScribe quits.
 pub struct KeepAwake {
     #[cfg(target_os = "macos")]
     child: Option<std::process::Child>,

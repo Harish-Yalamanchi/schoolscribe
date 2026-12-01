@@ -13,7 +13,7 @@ export function Sidebar({ view, onNavigate }: { view: View; onNavigate: (v: View
   return (
     <nav aria-label="Main" className="flex w-[220px] shrink-0 flex-col border-r border-line bg-surface px-3 py-5">
       <div className="mb-6 px-3 text-xl font-bold tracking-tight">
-        Summary<span className="text-accent">AI</span>
+        School<span className="text-accent">Scribe</span>
       </div>
       <ul className="space-y-1">
         {ITEMS.map(({ id, label, Icon }) => {

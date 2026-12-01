@@ -2,7 +2,7 @@
 name = "sa-detect"
 version = "0.1.0"
 edition = "2024"
-description = "SummaryAI: notice when another app uses the microphone (documented OS audio-session APIs only)"
+description = "SchoolScribe: notice when another app uses the microphone (documented OS audio-session APIs only)"
 
 [dependencies]
 serde.workspace = true

@@ -150,7 +150,7 @@ export function MeetingDetailView({
     try {
       const r = await api.deleteMeeting(id);
       if (r.filePending) {
-        toast.error("Meeting deleted. Its audio file is open in another program; SummaryAI will delete it as soon as it can.");
+        toast.error("Meeting deleted. Its audio file is open in another program; SchoolScribe will delete it as soon as it can.");
       } else {
         toast.success("Meeting and audio deleted.");
       }
@@ -166,7 +166,7 @@ export function MeetingDetailView({
     try {
       const r = await api.deleteAudio(id);
       if (meeting) setMeeting({ ...meeting, audioPath: "" });
-      if (r.filePending) toast.error("The audio file is open in another program; SummaryAI will delete it as soon as it can.");
+      if (r.filePending) toast.error("The audio file is open in another program; SchoolScribe will delete it as soon as it can.");
       else toast.success("Audio deleted. The transcript and minutes are kept.");
     } catch (e) {
       toast.error(errorMessage(e, "Couldn't delete the audio."));

@@ -1,4 +1,4 @@
-//! SummaryAI — private, on-device meeting notes.
+//! SchoolScribe — private, on-device meeting notes.
 
 mod commands;
 mod guard;
@@ -17,7 +17,7 @@ use commands::{AppState, Phase};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
-const APP_TITLE: &str = "SummaryAI";
+const APP_TITLE: &str = "SchoolScribe";
 
 pub(crate) fn update_window_title(app: &AppHandle, recording: bool) {
     if let Some(w) = app.get_webview_window("main") {
@@ -112,7 +112,7 @@ async fn stop_then_exit(app: AppHandle) {
                         let _ = w.show();
                     }
                     app.dialog()
-                        .message(format!("The recording could not be stopped cleanly: {e}\n\nSummaryAI will stay open."))
+                        .message(format!("The recording could not be stopped cleanly: {e}\n\nSchoolScribe will stay open."))
                         .title("Could not stop the recording")
                         .show(|_| {});
                     return;
@@ -146,7 +146,7 @@ pub fn run() {
             std::fs::create_dir_all(&app_data)?;
             let store = sa_store::Store::open(&app_data.join("summaryai.db"))?;
             let user_settings = settings::load(&app_data);
-            log::info!("SummaryAI {} starting; data in {}", env!("CARGO_PKG_VERSION"), app_data.display());
+            log::info!("SchoolScribe {} starting; data in {}", env!("CARGO_PKG_VERSION"), app_data.display());
             app.manage(AppState {
                 store: Arc::new(store),
                 app_data,
@@ -175,7 +175,7 @@ pub fn run() {
                 // Never stop a recording silently: ask first.
                 api.prevent_close();
                 app.dialog()
-                    .message("A meeting is still being recorded. Stop the recording and close SummaryAI?")
+                    .message("A meeting is still being recorded. Stop the recording and close SchoolScribe?")
                     .title("Recording in progress")
                     .buttons(MessageDialogButtons::OkCancelCustom(
                         "Stop and close".into(),
@@ -233,5 +233,5 @@ pub fn run() {
             commands::ask_meetings,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running SummaryAI");
+        .expect("error while running SchoolScribe");
 }

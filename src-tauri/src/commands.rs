@@ -546,7 +546,7 @@ pub fn speaker_clip(state: State<'_, AppState>, id: String, speaker: String) -> 
     crate::retention::check_shape(&state.recordings_dir, std::path::Path::new(&meeting.audio_path))?;
     for p in [state.recordings_dir.as_path(), std::path::Path::new(&meeting.audio_path)] {
         if std::fs::symlink_metadata(p).is_ok_and(|m| crate::retention::is_link_like(&m)) {
-            return Err("The recording is a link; SummaryAI won't follow it.".into());
+            return Err("The recording is a link; SchoolScribe won't follow it.".into());
         }
     }
     let lines: Vec<sa_stt::speakers::Line> = state
@@ -629,7 +629,7 @@ pub fn models_overview(state: State<'_, AppState>) -> Vec<ModelInfo> {
             name: "Minutes — Google Gemma 4 E2B instruct (Q4_K_M)",
             purpose: "Writes the minutes (overview, decisions, action items) after a meeting. Loaded only while writing, then freed.",
             licence: "Apache 2.0 (Google)",
-            source: "SummaryAI's GitHub release (two parts)",
+            source: "SchoolScribe's GitHub release (two parts)",
             size_bytes: sa_summary::download::TOTAL_BYTES,
             installed: summary.is_file(),
             location: summary.to_string_lossy().into_owned(),

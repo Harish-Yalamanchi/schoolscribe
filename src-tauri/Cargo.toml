@@ -1,8 +1,8 @@
 [package]
 name = "summaryai"
 version = "0.5.1"
-description = "SummaryAI - private, on-device meeting notes"
-authors = ["SummaryAI contributors"]
+description = "SchoolScribe - private, on-device meeting notes"
+authors = ["SchoolScribe contributors"]
 edition = "2024"
 
 [lib]

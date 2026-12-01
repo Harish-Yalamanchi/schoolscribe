@@ -139,7 +139,7 @@ export function SpeakersPanel({
       </div>
       {speakers.length === 0 ? (
         <p className="text-sm text-muted">
-          Find out who said what: SummaryAI tells the voices apart on this laptop (takes a few seconds), then suggests names people said, like "Hi, I'm Priya", for you to confirm.
+          Find out who said what: SchoolScribe tells the voices apart on this laptop (takes a few seconds), then suggests names people said, like "Hi, I'm Priya", for you to confirm.
         </p>
       ) : (
         <ul className="flex flex-wrap gap-2">

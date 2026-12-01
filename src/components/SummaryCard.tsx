@@ -277,7 +277,7 @@ export function SummaryCard({
             />
             <div className="flex items-center gap-3">
               <p className="flex-1 text-xs text-muted">
-                You can keep using SummaryAI. If the connection drops, it continues where it stopped.
+                You can keep using SchoolScribe. If the connection drops, it continues where it stopped.
               </p>
               <Button onClick={() => api.cancelSummaryModelDownload()}><X className="size-4" aria-hidden />Pause</Button>
             </div>

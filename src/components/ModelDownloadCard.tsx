@@ -17,7 +17,7 @@ export function ModelDownloadCard({ models, reinstall = false }: { models: Model
         <>
           <h2 className="text-lg font-semibold">One-time setup: download the speech model</h2>
           <p className="mt-2 max-w-prose text-sm text-muted">
-            SummaryAI turns speech into text on this computer, so nothing leaves your device. It needs a speech model
+            SchoolScribe turns speech into text on this computer, so nothing leaves your device. It needs a speech model
             (about {size}) that is downloaded once. After that, recording works offline.
           </p>
         </>

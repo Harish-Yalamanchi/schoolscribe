@@ -1,4 +1,4 @@
-# Builds the SummaryAI Mac app (Apple Silicon: M1/M2/M3/M4; not Intel Macs).
+# Builds the SchoolScribe Mac app (Apple Silicon: M1/M2/M3/M4; not Intel Macs).
 # Runs only when started by hand: GitHub → Actions → "Mac build (Apple Silicon)" → Run workflow.
 # The .dmg appears under the run's "Artifacts". It is ad-hoc signed, not notarised: on the Mac,
 # right-click the app → Open the first time (or System Settings → Privacy & Security → Open Anyway).
@@ -39,6 +39,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SummaryAI-mac-apple-silicon
+          name: SchoolScribe-mac-apple-silicon
           path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error

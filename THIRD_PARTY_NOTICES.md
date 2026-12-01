@@ -1,6 +1,6 @@
 # Third-party notices
 
-SummaryAI's own code is original. It uses the following third-party models and libraries, each under
+SchoolScribe's own code is original. It uses the following third-party models and libraries, each under
 its own licence. Models are downloaded on first use and are not modified.
 
 ## AI models
@@ -8,7 +8,7 @@ its own licence. Models are downloaded on first use and are not modified.
 |---|---|---|---|
 | NVIDIA Parakeet TDT 0.6B v3 (int8, sherpa-onnx export) | Speech to text | CC-BY-4.0 — © NVIDIA | github.com/k2-fsa/sherpa-onnx releases (`asr-models`) |
 | Silero VAD | Detecting speech | MIT — © Silero Team | github.com/k2-fsa/sherpa-onnx releases (`asr-models`) |
-| Google Gemma 4 E2B instruct, GGUF Q4_K_M | Writing minutes | Apache 2.0 — © Google | SummaryAI's GitHub release (`models-v1`) |
+| Google Gemma 4 E2B instruct, GGUF Q4_K_M | Writing minutes | Apache 2.0 — © Google | SchoolScribe's GitHub release (`models-v1`) |
 | WeSpeaker ResNet34 (VoxCeleb, LM) | Telling speakers apart | CC-BY-4.0 — © WeNet community | github.com/k2-fsa/sherpa-onnx releases (`speaker-recongition-models`) |
 
 CC-BY-4.0 requires attribution: the models above are used under https://creativecommons.org/licenses/by/4.0/.

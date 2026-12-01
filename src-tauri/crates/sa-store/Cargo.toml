@@ -2,7 +2,7 @@
 name = "sa-store"
 version = "0.1.0"
 edition = "2024"
-description = "SummaryAI storage: SQLite meetings + transcript segments, text/markdown export"
+description = "SchoolScribe storage: SQLite meetings + transcript segments, text/markdown export"
 
 [dependencies]
 anyhow.workspace = true

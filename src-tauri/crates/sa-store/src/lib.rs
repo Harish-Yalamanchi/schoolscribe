@@ -1,4 +1,4 @@
-//! SummaryAI storage.
+//! SchoolScribe storage.
 //!
 //! CONTRACT (used by the app crate; keep these signatures). `Store` is Send + Sync.
 
@@ -76,7 +76,7 @@ fn meeting_from_row(row: &Row<'_>) -> rusqlite::Result<Meeting> {
 fn migrate(conn: &Connection) -> anyhow::Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > SCHEMA_VERSION {
-        bail!("database was created by a newer version of SummaryAI (schema {version})");
+        bail!("database was created by a newer version of SchoolScribe (schema {version})");
     }
     if version < 1 {
         conn.execute_batch(
