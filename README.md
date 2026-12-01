@@ -11,7 +11,18 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Harish-Yalamanchi/schoolscribe/releases/latest"><img alt="Version 0.6.0" src="https://img.shields.io/badge/version-0.6.0-2f6fde"></a>
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?logo=windows&logoColor=white">
+  <img alt="macOS Apple Silicon" src="https://img.shields.io/badge/macOS-Apple%20Silicon-111111?logo=apple&logoColor=white">
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-3da639"></a>
+  <a href="https://github.com/Harish-Yalamanchi/schoolscribe/actions/workflows/ci.yml"><img alt="Checks" src="https://github.com/Harish-Yalamanchi/schoolscribe/actions/workflows/ci.yml/badge.svg"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/Harish-Yalamanchi/schoolscribe/releases/latest"><b>⬇ Download the latest version</b></a>
+  &nbsp;·&nbsp; <a href="#install">Install guide</a>
+  &nbsp;·&nbsp; <a href="CHANGELOG.md">What's new</a>
+  &nbsp;·&nbsp; <a href="SECURITY.md">Privacy &amp; security</a>
 </p>
 
 ---
@@ -101,10 +112,16 @@ uses keep their own licences — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICE
 Needs Rust, Node.js 22, CMake and a C/C++ compiler (Visual Studio Build Tools on Windows, Xcode on Mac).
 
 ```powershell
-npm install
+corepack enable          # once: provides pnpm
+pnpm install
 cd src-tauri; cargo test --workspace; cd ..
-npx tauri build          # Windows: NSIS installer
+pnpm tauri build         # Windows: NSIS installer
 ```
 
 The Mac app is built on GitHub: **Actions → Mac build (Apple Silicon) → Run workflow**; the `.dmg` is
-attached to the run. Progress notes and design decisions: [docs/STATUS.md](docs/STATUS.md).
+attached to the run. Progress notes and design decisions: [docs/](docs/README.md).
+
+## Contributing
+
+Ideas and fixes are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Please report security or privacy
+problems privately as described in [SECURITY.md](SECURITY.md).

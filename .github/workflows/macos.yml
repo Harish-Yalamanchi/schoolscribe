@@ -17,25 +17,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
 
-      - name: Install the UI's packages
-        run: npm install
+      - name: Install the UI's packages (exact versions from pnpm-lock.yaml)
+        run: pnpm install --frozen-lockfile
 
       - name: Rust tests
         working-directory: src-tauri
-        # First Mac runs: report test failures but still produce the app to try.
-        continue-on-error: true
         run: cargo test --workspace
 
       - name: Build the app and .dmg
-        run: npx tauri build --target aarch64-apple-darwin
+        run: pnpm tauri build --target aarch64-apple-darwin
 
       - uses: actions/upload-artifact@v4
         with:
