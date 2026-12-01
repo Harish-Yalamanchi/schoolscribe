@@ -1,6 +1,6 @@
 # Third-party notices
 
-SchoolScribe's own code is original. It uses the following third-party models and libraries, each under
+SchoolScribe's own code is original and MIT-licensed (see LICENSE). It uses the following third-party models and libraries, each under
 its own licence. Models are downloaded on first use and are not modified.
 
 ## AI models
