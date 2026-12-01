@@ -13,6 +13,9 @@ tests on Apple Silicon (103), then stopped on a Tauri npm/Rust version mismatch;
 **Mac build works (1 Dec):** GitHub run 46565920667 built `SchoolScribe-mac-apple-silicon` (.dmg in a
 17 MB zip, ad-hoc signed, not notarised) in 7 min, after two fixes: pinned Tauri npm packages and
 linking clang's runtime (`build.rs`, needed by llama.cpp's Metal code). Not yet opened on a Mac.
+**Release v0.6.0** (GitHub, private repo): `SchoolScribe_0.6.0_x64-setup.exe` (rebuilt from the renamed
+code) + `SchoolScribe_0.6.0_aarch64.dmg`. README rewritten with download links and screenshots (sample
+data); MIT `LICENSE` (Copyright 2026 Harish Yalamanchi) added — covers our code only.
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):
