@@ -26,7 +26,7 @@ const SPEECH_FILES: [&str; 4] = [
     "joiner.int8.onnx",
     "tokens.txt",
 ];
-const USER_AGENT: &str = "SchoolScribe/0.5";
+const USER_AGENT: &str = "SchoolScribe/0.6";
 const MAX_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone)]

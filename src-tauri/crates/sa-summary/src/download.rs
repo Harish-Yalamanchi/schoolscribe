@@ -62,7 +62,7 @@ pub async fn download_model(
     tokio::fs::create_dir_all(&dir).await.context("Could not create the models folder")?;
     let tmp = installing_path(app_data);
     let client = reqwest::Client::builder()
-        .user_agent("SchoolScribe/0.5")
+        .user_agent("SchoolScribe/0.6")
         .connect_timeout(Duration::from_secs(30))
         .read_timeout(Duration::from_secs(60))
         .build()?;
