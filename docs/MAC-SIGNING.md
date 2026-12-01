@@ -54,6 +54,30 @@ Secrets are encrypted by GitHub and never shown in logs. Check the certificate's
 Certificates page and renew it before then; the membership must stay paid for notarisation to keep
 working on new versions.
 
+## Why each secret is needed
+
+| Secret | Why |
+|---|---|
+| `APPLE_CERTIFICATE` | The Developer ID certificate *and its private key*: puts your name on the app. Whoever has it can sign apps as you, so it lives only in GitHub's encrypted secrets and your private folder. |
+| `APPLE_CERTIFICATE_PASSWORD` | The lock on that certificate file. |
+| `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID` | Which certificate and which developer team to use. Not secret (they are printed on the certificate). |
+| `APPLE_ID`, `APPLE_PASSWORD` | Let GitHub's Mac sign in to Apple to send each new version for notarisation. `APPLE_PASSWORD` is an **app-specific password**, not your real Apple password: it can only do this job and can be deleted at any time. |
+
+## When something needs renewing
+
+- **Changing your Apple ID password deletes all app-specific passwords.** Notarisation then fails
+  ("invalid credentials"). Make a new app-specific password and replace the `APPLE_PASSWORD` secret.
+- **The certificate expires** (the current one on 31 December 2027). Before then, create a new
+  certificate request (`openssl` on Windows or Keychain Access on a Mac), make a new Developer ID
+  Application certificate, and replace `APPLE_CERTIFICATE` and `APPLE_CERTIFICATE_PASSWORD`. Apps
+  signed before the expiry date keep opening.
+- **The membership lapses** (renewal date on the Membership page). New versions can't be notarised
+  until it's renewed.
+- **Lost or leaked certificate:** revoke it on the Certificates page, then make a new one as above.
+
+To replace a secret: repository **Settings → Secrets and variables → Actions → (secret) → Update**, or
+`gh secret set NAME --repo Harish-Yalamanchi/schoolscribe` and paste when asked.
+
 ## Windows, for comparison
 
 The "Windows protected your PC" message goes away in the same way: by signing the installer with a
