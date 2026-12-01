@@ -100,7 +100,7 @@ impl Session {
             let recordings_dir: PathBuf = recordings_dir.to_path_buf();
             let problems = capture.problem_feed();
             std::thread::Builder::new()
-                .name("summaryai-session".into())
+                .name("schoolscribe-session".into())
                 .spawn(move || run_worker(app, store, transcriber, rx, problems, meeting_id, recordings_dir, keep_awake, capture_system))
                 .context("Could not start the transcription thread")?
         };

@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    summaryai_lib::run()
+    schoolscribe_lib::run()
 }

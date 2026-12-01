@@ -2,15 +2,19 @@
 
 **Renamed to SchoolScribe (1 Dec, owner's choice).** Every visible name changed (window, sidebar,
 installer, Mac app, messages, README). Kept on purpose so nothing is lost or re-downloaded: app id
-`com.summaryai.app` (data folder with models + database), `summaryai.db`, `~/summaryai-recordings`,
-crate/package names. Because the installer's product name changed, Windows sees SchoolScribe as a
+`com.summaryai.app` (data folder with models + database), `summaryai.db`, `~/summaryai-recordings`.
+The packages and crates are now named `schoolscribe` too. Because the installer's product name changed, Windows sees SchoolScribe as a
 new app: uninstall the old "SummaryAI" afterwards and leave "Delete the application data" unticked.
 New private GitHub repo `Harish-Yalamanchi/schoolscribe` (main = this work); the old
-`Harish-Yalamanchi/summaryai` repo is left as it was. Older sections below keep the old name.
+`Harish-Yalamanchi/summaryai` repo is left as it was. Older sections below were updated to the new name too.
+SchoolScribe 0.6.0 Windows installer: `summaryai-targeteleasebundle
+sisSchoolScribe_0.6.0_x64-setup.exe` (built
+before the internal package rename; not yet installed). Mac: first GitHub run compiled and passed all Rust
+tests on Apple Silicon (103), then stopped on a Tauri npm/Rust version mismatch; npm packages now pinned.
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):
-`%USERPROFILE%\summaryai-target\release\bundle\nsis\SummaryAI_0.5.0_x64-setup.exe` (11.2 MiB, unsigned,
+`%USERPROFILE%\summaryai-target\release\bundle\nsis\SchoolScribe_0.5.0_x64-setup.exe` (11.2 MiB, unsigned,
 per-user; same bundled DLLs as 0.4.0). Not yet installed or tried from the installer. Written from scratch (clean room). No new
 settings, no cloud services, no new dependencies; default models unchanged (Parakeet v3, Gemma 4 E2B).
 
@@ -23,7 +27,7 @@ settings, no cloud services, no new dependencies; default models unchanged (Para
 | Notes: box beside the live transcript, saved to the meeting 1 s after typing stops and again on Stop; Notes card on each meeting page (autosave); notes go into the summary prompt with the transcript (capped at 1,000 tokens); a meeting with notes but no transcript can be summarised | `sa-store` v6 `notes` table (deleted with the meeting), `save_notes`, `NotesCard.tsx`, `sa-summary` `summarize(.., notes, ..)` | done; tests |
 | Ask: one meeting (card on the meeting page) or all kept meetings (new **Ask** item in the sidebar). Local summary model only, never while recording. Passages from transcript / notes / minutes; everything if it fits 12,000 chars, otherwise BM25 best matches (+ minutes). Answers cite [n]; invalid citations are removed; clicking a number or source opens the meeting at that transcript line, the notes or the minutes | `sa-summary/src/ask.rs`, `ask_meetings` (commands.rs), `AskPanel.tsx`, `App.tsx` | done; 7 tests + real Gemma test |
 
-**v0.5.1 (owner request, 1 Dec) — installer `SummaryAI_0.5.1_x64-setup.exe` (11.2 MiB, same folder),
+**v0.5.1 (owner request, 1 Dec) — installer `SchoolScribe_0.5.1_x64-setup.exe` (11.2 MiB, same folder),
 not yet installed or tried:**
 - **Speaker name suggestions** (`src/lib/speakerNames.ts`, Speakers panel): after "Identify speakers"
   (Speaker 1, 2… from voices, as before) or for "Others", names are suggested from what was said —
@@ -66,7 +70,7 @@ warnings; `npx tsc --noEmit` clean; `npm run test:ts` **21 passed**; `npm run bu
 Real-model checks (1 Dec, this laptop):
 - **Transcription + drafts** (`sa-stt` `integration_transcribe`, Windows TTS sample, 27 s): 5 correct
   lines; drafts every 1.5 s from the first second, corrected by the final line; the loud "Thank you." kept.
-- **Leak removal** (`summaryai` `integration_real_speech_leak`): call = TTS voice, mic = the same audio
+- **Leak removal** (`schoolscribe` `integration_real_speech_leak`): call = TTS voice, mic = the same audio
   150 ms later at ¼ level + hiss, then a second voice on the mic alone. Correlation 0.98–0.997 for the
   leak; all 4 leaked lines dropped; the second voice's lines kept; the leaked "Thank you." (2 words)
   kept by the short-reply rule. Idealised (no room echo, no speaker distortion).
@@ -257,7 +261,7 @@ Not reviewed by the panel (context was truncated): `sa-store` SQL, archive extra
   troubleshooting logging level, "Capturing: call / mic only" indicator, battery gate for auto-minutes.
 
 ## v0.3.0 installer (27 Nov) — built
-- `%USERPROFILE%\summaryai-target\release\bundle\nsis\SummaryAI_0.3.0_x64-setup.exe` (11.1 MB, unsigned,
+- `%USERPROFILE%\summaryai-target\release\bundle\nsis\SchoolScribe_0.3.0_x64-setup.exe` (11.1 MB, unsigned,
   per-user install). Bundles next to the exe: sherpa-onnx + ONNX Runtime DLLs (avoids Windows' old
   System32 onnxruntime.dll), VC++ runtime DLLs, THIRD_PARTY_NOTICES.md. Models download in the app.
 - Release exe smoke test: starts, 48 MB RAM idle. Not yet installed/tested from the installer.

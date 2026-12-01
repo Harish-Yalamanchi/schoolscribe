@@ -1,8 +1,8 @@
 # AI Round Table
 
-**Topic:** # Research brief: new SummaryAI features (design review before building)
+**Topic:** # Research brief: new SchoolScribe features (design review before building)
 
-SummaryAI is a free, open-source, on-device meeting-notes app for teachers. Tauri 2 (Rust) + React 19.
+SchoolScribe is a free, open-source, on-device meeting-notes app for teachers. Tauri 2 (Rust) + React 19.
 Target: managed Windows 11 school laptop, Core Ultra 5 125U (15 W), 16 GB RAM, no admin rights,
 usually in a Teams call while recording. Later a macOS version.
 

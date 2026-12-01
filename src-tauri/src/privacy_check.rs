@@ -1,7 +1,7 @@
 //! "No analytics or telemetry" made checkable: this test fails if the source gains a network
 //! address that isn't a model download, if a crate other than the two model downloaders pulls in
 //! an HTTP client, or if the web view's CSP allows connecting anywhere but the app itself.
-//! Run: `cargo test -p summaryai privacy`.
+//! Run: `cargo test -p schoolscribe privacy`.
 
 use std::path::{Path, PathBuf};
 
@@ -72,7 +72,7 @@ fn privacy_only_model_download_addresses_in_source() {
 #[test]
 fn privacy_only_model_downloaders_have_an_http_client() {
     let r = root();
-    let mut manifests = vec![(String::from("summaryai"), r.join("Cargo.toml"))];
+    let mut manifests = vec![(String::from("schoolscribe"), r.join("Cargo.toml"))];
     for e in std::fs::read_dir(r.join("crates")).unwrap().flatten() {
         manifests.push((e.file_name().to_string_lossy().into_owned(), e.path().join("Cargo.toml")));
     }

@@ -1,7 +1,7 @@
-# SummaryAI — v0.1 spec
+# SchoolScribe — v0.1 spec
 
 ## Rules for everyone writing code here
-- **Clean room.** SummaryAI is written from scratch. Do **not** open, read, search or copy anything
+- **Clean room.** SchoolScribe is written from scratch. Do **not** open, read, search or copy anything
   from the older app in `C:\Users\10955248\Downloads\cjc-meet` (or any other meeting-app source).
   Use only this spec, library documentation (docs.rs, official repos/examples) and your own knowledge.
 - Only edit the files your task owns. Contracts (public signatures in `crates/*/src/lib.rs`,
@@ -48,7 +48,7 @@ src/              React + Vite + TypeScript UI; src/api.ts is the only invoke/li
 - Recording indicator always visible while recording.
 
 ## Light on the laptop (owner requirement, 27 Nov)
-School laptops must never freeze because of SummaryAI (a Teams call runs at the same time).
+School laptops must never freeze because of SchoolScribe (a Teams call runs at the same time).
 - Live transcription: at most 2 CPU threads, thread priority below normal.
 - Summaries run only after a recording has stopped, never during one; at most half the cores
   (max 4), below-normal priority, cancellable; the Gemma model (~3 GB RAM) is loaded only for the
@@ -90,7 +90,7 @@ Design and decisions: `docs/roundtable/verdict-research.md`; reviews: `docs/roun
   drafts, Shorten / More formal / Fix clarity / Insert action items (no AI). Copy only, never send.
   Parent emails: name check (`src/lib/nameCheck.ts`) + "only mentions <child>" confirmation before Copy;
   Ctrl+C, cut, drag and the context menu are blocked until then; approvals tied to the exact text.
-- **No telemetry, verifiably:** `cargo test -p summaryai privacy` checks source URLs, HTTP clients in
+- **No telemetry, verifiably:** `cargo test -p schoolscribe privacy` checks source URLs, HTTP clients in
   Cargo.lock, raw sockets and the CSP.
 - **macOS later:** implement `MicActivitySource` with `kAudioHardwarePropertyProcessObjectList` +
   `kAudioProcessPropertyIsRunningInput` (14.2+), audio capture via Core Audio process taps, and a

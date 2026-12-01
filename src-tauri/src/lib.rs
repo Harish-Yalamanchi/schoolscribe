@@ -53,7 +53,7 @@ fn spawn_retention(app: AppHandle) {
 /// "mic-activity" (status) and "mic-hint" (a question for the UI). It never starts or stops a
 /// recording. Turned off in Settings → no scanning at all.
 fn spawn_mic_watch(app: AppHandle) {
-    let spawned = std::thread::Builder::new().name("summaryai-mic-watch".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("schoolscribe-mic-watch".into()).spawn(move || {
         let mut source = sa_detect::platform_source();
         let mut tracker = sa_detect::Tracker::default();
         let mut last: Option<sa_detect::MicStatus> = None;

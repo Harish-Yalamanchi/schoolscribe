@@ -1,12 +1,12 @@
 [package]
-name = "summaryai"
+name = "schoolscribe"
 version = "0.6.0"
 description = "SchoolScribe - private, on-device meeting notes"
 authors = ["SchoolScribe contributors"]
 edition = "2024"
 
 [lib]
-name = "summaryai_lib"
+name = "schoolscribe_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [workspace]

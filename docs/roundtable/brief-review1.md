@@ -1,6 +1,6 @@
-# Code review, pass 1: SummaryAI v0.4 safety features
+# Code review, pass 1: SchoolScribe v0.4 safety features
 
-SummaryAI: free, open-source, on-device meeting notes for teachers. Tauri 2 + React 19, Rust crates.
+SchoolScribe: free, open-source, on-device meeting notes for teachers. Tauri 2 + React 19, Rust crates.
 Target: managed Windows 11 laptop (no admin), often in a Teams call while recording.
 
 New in this change (attached code is the real code, with line numbers):
