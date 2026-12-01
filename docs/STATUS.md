@@ -16,6 +16,13 @@ linking clang's runtime (`build.rs`, needed by llama.cpp's Metal code). Not yet 
 **Release v0.6.0** (GitHub, private repo): `SchoolScribe_0.6.0_x64-setup.exe` (rebuilt from the renamed
 code) + `SchoolScribe_0.6.0_aarch64.dmg`. README rewritten with download links and screenshots (sample
 data); MIT `LICENSE` (Copyright 2026 Harish Yalamanchi) added — covers our code only.
+**Repo polish (1 Dec):** description + 14 topics; README badges (version, platforms, licence, checks);
+`CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md` (privacy design + private reporting), issue forms
+(bug, feature; blank issues off) and a PR template; `docs/README.md` index; unused `public/logo.png`
+removed. pnpm is the package manager (`packageManager: pnpm@9.15.9`, lockfile kept and in sync);
+`test:ts` now runs inside `.tstest` (Node 20 and 22). New workflow `ci.yml` (Linux, ~25 s, every push/PR:
+typecheck, UI tests, build) passes. The Mac workflow now uses the locked pnpm install and fails on Rust
+test failures; it hasn't been re-run since that change.
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):
