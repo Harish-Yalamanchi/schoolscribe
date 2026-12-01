@@ -10,7 +10,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "test:ts": "tsc -p tsconfig.test.json && node -e \"require('fs').writeFileSync('.tstest/package.json','{\\\"type\\\":\\\"module\\\"}')\" && node --test .tstest/"
+    "test:ts": "tsc -p tsconfig.test.json && node -e \"require('fs').writeFileSync('.tstest/package.json','{\\\"type\\\":\\\"module\\\"}')\" && cd .tstest && node --test"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
