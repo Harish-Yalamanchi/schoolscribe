@@ -1,7 +1,7 @@
 # Builds the SchoolScribe Mac app (Apple Silicon: M1/M2/M3/M4; not Intel Macs).
 # Runs only when started by hand: GitHub → Actions → "Mac build (Apple Silicon)" → Run workflow.
-# The .dmg appears under the run's "Artifacts". It is ad-hoc signed, not notarised: on the Mac,
-# right-click the app → Open the first time (or System Settings → Privacy & Security → Open Anyway).
+# The .dmg appears under the run's "Artifacts". Signed and notarised when the Apple secrets are set
+# (docs/MAC-SIGNING.md); otherwise ad-hoc signed (System Settings → Privacy & Security → Open Anyway).
 name: Mac build (Apple Silicon)
 
 on:
@@ -36,7 +36,25 @@ jobs:
         run: cargo test --workspace
 
       - name: Build the app and .dmg
-        run: pnpm tauri build --target aarch64-apple-darwin
+        # With an Apple Developer ID set up (see docs/MAC-SIGNING.md) the app is signed and notarised,
+        # so Macs open it without warnings. Without it, the app is ad-hoc signed and users click
+        # "Open Anyway" once.
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "::notice::Signing with a Developer ID certificate and notarising with Apple"
+            pnpm tauri build --target aarch64-apple-darwin --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$APPLE_SIGNING_IDENTITY\"}}}"
+          else
+            echo "::notice::No Apple Developer ID set up: ad-hoc signed build (users click Open Anyway once)"
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            pnpm tauri build --target aarch64-apple-darwin
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

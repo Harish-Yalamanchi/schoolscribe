@@ -5,123 +5,129 @@
 <h1 align="center">SchoolScribe</h1>
 
 <p align="center">
-  <b>Private meeting notes for schools.</b><br>
-  Records your meeting, writes the transcript as people speak, and drafts the minutes —
-  all on your own computer.
+  <b>Meeting notes that write themselves — and never leave your computer.</b><br>
+  SchoolScribe listens to your meeting, types what people say, and writes the minutes for you.
+</p>
+
+<br>
+
+<p align="center">
+  <a href="https://github.com/Harish-Yalamanchi/schoolscribe/releases/download/v0.6.0/SchoolScribe_0.6.0_x64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Download_for_Windows-0078D4?style=for-the-badge&logo=windows&logoColor=white" height="44"></a>
+  &nbsp;&nbsp;
+  <a href="https://github.com/Harish-Yalamanchi/schoolscribe/releases/download/v0.6.0/SchoolScribe_0.6.0_aarch64.dmg"><img alt="Download for Mac" src="https://img.shields.io/badge/Download_for_Mac-111111?style=for-the-badge&logo=apple&logoColor=white" height="44"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Harish-Yalamanchi/schoolscribe/releases/latest"><img alt="Version 0.6.0" src="https://img.shields.io/badge/version-0.6.0-2f6fde"></a>
-  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?logo=windows&logoColor=white">
-  <img alt="macOS Apple Silicon" src="https://img.shields.io/badge/macOS-Apple%20Silicon-111111?logo=apple&logoColor=white">
-  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-3da639"></a>
-  <a href="https://github.com/Harish-Yalamanchi/schoolscribe/actions/workflows/ci.yml"><img alt="Checks" src="https://github.com/Harish-Yalamanchi/schoolscribe/actions/workflows/ci.yml/badge.svg"></a>
+  <sub>Version 0.6.0 · Free · Windows 10 or 11 · Mac with an Apple chip (M1 or newer), macOS 14.2 or newer</sub>
 </p>
 
-<p align="center">
-  <a href="https://github.com/Harish-Yalamanchi/schoolscribe/releases/latest"><b>⬇ Download the latest version</b></a>
-  &nbsp;·&nbsp; <a href="#install">Install guide</a>
-  &nbsp;·&nbsp; <a href="CHANGELOG.md">What's new</a>
-  &nbsp;·&nbsp; <a href="SECURITY.md">Privacy &amp; security</a>
-</p>
-
----
-
-## Download
-
-| Computer | File | Notes |
-|---|---|---|
-| **Windows 10 / 11** (64-bit) | [`SchoolScribe_0.6.0_x64-setup.exe`](https://github.com/Harish-Yalamanchi/schoolscribe/releases/download/v0.6.0/SchoolScribe_0.6.0_x64-setup.exe) | Installs just for you; no admin rights needed. |
-| **Mac with Apple chip** (M1, M2, M3, M4) — macOS 14.2 or newer | [`SchoolScribe_0.6.0_aarch64.dmg`](https://github.com/Harish-Yalamanchi/schoolscribe/releases/download/v0.6.0/SchoolScribe_0.6.0_aarch64.dmg) | Not for Intel Macs. First Mac release — not yet tested on a real Mac. |
-
-All versions: [Releases](https://github.com/Harish-Yalamanchi/schoolscribe/releases).
-
-## What it does
+<br>
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/screenshots/summary.jpg" alt="Meeting summary tab"></td>
-    <td width="33%"><img src="docs/screenshots/speakers.jpg" alt="Transcript with speakers and name suggestions"></td>
-    <td width="33%"><img src="docs/screenshots/ask.jpg" alt="Asking a question with numbered sources"></td>
+    <td width="33%"><img src="docs/screenshots/summary.jpg" alt="The minutes of a meeting"></td>
+    <td width="33%"><img src="docs/screenshots/speakers.jpg" alt="The transcript, showing who said what"></td>
+    <td width="33%"><img src="docs/screenshots/ask.jpg" alt="Asking a question about a meeting"></td>
   </tr>
   <tr>
-    <td align="center">Minutes written on your computer</td>
-    <td align="center">Who said what</td>
-    <td align="center">Ask about your meetings</td>
+    <td align="center"><b>Minutes, ready to share</b></td>
+    <td align="center"><b>Who said what</b></td>
+    <td align="center"><b>Ask about any meeting</b></td>
   </tr>
 </table>
 
-<sub>Screenshots use a made-up sample meeting.</sub>
+<p align="center"><sub>Pictures show a made-up example meeting.</sub></p>
 
-- **Live transcript** while you talk. On Teams or Zoom calls, lines are marked **You** and **Others**, and
-  your voice coming back through the laptop speakers is not written down twice.
-- **Your own notes** beside the transcript while recording; they are saved with the meeting.
-- **Minutes** (overview, decisions, action items) written from the transcript and your notes, with
-  layouts for staff meetings, parent meetings and more. Edit them, or let SchoolScribe shorten or tidy them.
-- **Speakers:** tells the voices apart (Speaker 1, 2, …) and suggests names it heard, such as
-  "Hi, I'm Priya", for you to confirm.
-- **Ask** questions about one meeting or all of them. Answers point to numbered sources; click one to
-  jump to that moment.
-- **Email drafts** from the points you tick, for a colleague, leadership or a parent. Copy only —
-  SchoolScribe never sends email. Parent emails get an extra check for other children's names.
+## Getting started
 
-## Private by design
+### On Windows
 
-- Speech-to-text and the AI that writes the minutes run **on your computer**. Recordings, transcripts
-  and notes never leave it.
-- No account, no analytics, no telemetry. The internet is used only to download the AI models once.
-- A **"let everyone know"** notice appears before every recording, ready to read out or paste into the
-  call chat. A red bar shows while recording.
-- Meetings and their audio are **deleted automatically after 21 days**.
+1. Click **Download for Windows** above, then open the file when it has downloaded.
+2. If a blue box says **"Windows protected your PC"**, click **More info**, then **Run anyway**.
+3. Follow the installer (click **Next**, then **Install**). Then open **SchoolScribe** from the Start menu.
 
-## Install
+### On a Mac
 
-**Windows**
-1. Download the `.exe` and open it. If Windows SmartScreen appears, choose **More info → Run anyway**
-   (the installer is not code-signed yet).
-2. Open SchoolScribe. The first time, it downloads its AI models (about 3.6 GB in total).
+<sub>Not sure which Mac you have? Click the Apple menu  → **About This Mac**. If it says **Chip: Apple M1**
+(or M2, M3, M4), this version is for you. Macs with an "Intel" processor aren't supported yet.</sub>
 
-**Mac (Apple chip)**
-1. Download the `.dmg`, open it and drag **SchoolScribe** to **Applications**.
-2. The first time, **right-click** SchoolScribe → **Open** (or System Settings → Privacy & Security →
-   **Open Anyway**). The app is not notarised by Apple yet.
-3. When you first record, allow access to the **microphone** and to **system audio** (for the other
-   people on your call).
+1. Click **Download for Mac** above, then open the file when it has downloaded.
+2. Drag **SchoolScribe** into the **Applications** folder.
+3. Open SchoolScribe from Applications. The first time, your Mac may say it **can't be opened** or
+   **can't check it for malicious software**. Click **Done**, then go to **System Settings → Privacy &
+   Security**, scroll down, click **Open Anyway** and enter your Mac password. You only need to do this once.
 
-**Updating:** install the new version over the old one. Your models, meetings and settings are kept.
-When uninstalling, leave **"Delete the application data"** unticked unless you want everything removed.
+### The first time you open it
 
-## What's inside
+SchoolScribe downloads its speech and writing tools once (about 3.6 GB). Stay on Wi-Fi and leave it open
+until it's finished; this can take 10–20 minutes. After that it works without the internet.
 
-| Part | Used for | Licence |
-|---|---|---|
-| NVIDIA Parakeet TDT 0.6B v3 + Silero VAD (sherpa-onnx) | Speech to text | CC-BY-4.0 / MIT / Apache 2.0 |
-| Google Gemma 4 E2B (llama.cpp) | Minutes, emails, answers | Apache 2.0 |
-| WeSpeaker ResNet34 | Telling voices apart | CC-BY-4.0 |
-| Tauri, React | The app itself | MIT / Apache 2.0 |
+When you record for the first time, your computer asks whether SchoolScribe may use the
+**microphone**. Click **Allow**. On a Mac it also asks about **system audio**, which lets it hear the
+other people on a Teams or Zoom call.
 
-Full list: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+## What it does
 
-## Licence
+- **Types the meeting as people speak.** On Teams or Zoom calls, it marks lines as **You** and
+  **Others**.
+- **Your notes, right there.** Type notes beside the live transcript; they are kept with the meeting.
+- **Writes the minutes** (overview, decisions, action items) from the conversation and your notes.
+  You can edit them, shorten them, or make them more formal.
+- **Who said what.** It tells voices apart and suggests names it heard, like "Hi, I'm Priya", for you
+  to confirm.
+- **Ask questions** such as "What did we decide about the excursion?" about one meeting or all of them.
+  Each answer shows where it came from.
+- **Draft emails** to a colleague, leadership or a parent from the points you tick. It never sends
+  anything; you copy the text into your own email.
 
-SchoolScribe's own code is released under the [MIT Licence](LICENSE). The AI models and libraries it
-uses keep their own licences — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+## Your meetings stay private
 
-## Build from source
+- Everything happens **on your computer**. Recordings, transcripts and notes are never uploaded.
+- No account, no sign-in, no tracking.
+- Before every recording, a short **"let everyone know"** message appears for you to read out or paste
+  into the call chat. A red bar shows while recording.
+- Meetings and recordings are **deleted automatically after 21 days**.
 
-Needs Rust, Node.js 22, CMake and a C/C++ compiler (Visual Studio Build Tools on Windows, Xcode on Mac).
+More detail: [Privacy & security](SECURITY.md).
 
-```powershell
-corepack enable          # once: provides pnpm
-pnpm install
-cd src-tauri; cargo test --workspace; cd ..
-pnpm tauri build         # Windows: NSIS installer
-```
+## Need help?
 
-The Mac app is built on GitHub: **Actions → Mac build (Apple Silicon) → Run workflow**; the `.dmg` is
-attached to the run. Progress notes and design decisions: [docs/](docs/README.md).
+- **"Windows protected your PC" or "can't be opened" on a Mac?** That is normal for now — follow step 2
+  (Windows) or step 3 (Mac) above. We're working on removing these warnings.
+- **The other people on a call aren't being transcribed?** Make sure **Include call audio** is ticked on
+  the Record page.
+- **Something else?** Ask the person who shared SchoolScribe with you.
 
-## Contributing
+---
 
-Ideas and fixes are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Please report security or privacy
-problems privately as described in [SECURITY.md](SECURITY.md).
+<details>
+<summary><b>For IT staff and developers</b></summary>
+
+<br>
+
+- **All versions and release notes:** [Releases](https://github.com/Harish-Yalamanchi/schoolscribe/releases) ·
+  [Changelog](CHANGELOG.md)
+- **Windows install:** per-user (no admin rights), to `%LOCALAPPDATA%\SchoolScribe`. Data:
+  `%APPDATA%\com.summaryai.app`; recordings: `%USERPROFILE%\summaryai-recordings`. Uninstalling keeps
+  data unless "Delete the application data" is ticked.
+- **Network:** only one-off model downloads from GitHub. No telemetry (checked by an automated test).
+- **What's inside:** NVIDIA Parakeet TDT 0.6B v3 + Silero VAD via sherpa-onnx (speech to text), Google
+  Gemma 4 E2B via llama.cpp (minutes, emails, answers), WeSpeaker ResNet34 (voices), Tauri + React.
+  Full list with licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- **Build from source** (Rust, Node.js 22, CMake, a C/C++ compiler):
+
+  ```powershell
+  corepack enable
+  pnpm install
+  cd src-tauri; cargo test --workspace; cd ..
+  pnpm tauri build
+  ```
+
+  The Mac app is built on GitHub: Actions → *Mac build (Apple Silicon)* → Run workflow.
+- **Mac signing / notarisation:** [docs/MAC-SIGNING.md](docs/MAC-SIGNING.md)
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) · Docs: [docs/](docs/README.md)
+- **Licence:** SchoolScribe's own code is [MIT](LICENSE). Models and libraries keep their own licences.
+
+[![Checks](https://github.com/Harish-Yalamanchi/schoolscribe/actions/workflows/ci.yml/badge.svg)](https://github.com/Harish-Yalamanchi/schoolscribe/actions/workflows/ci.yml)
+
+</details>
