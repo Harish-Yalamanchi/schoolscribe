@@ -111,9 +111,10 @@ More detail: [Privacy & security](SECURITY.md).
 - **Windows install:** per-user (no admin rights), to `%LOCALAPPDATA%\SchoolScribe`. Data:
   `%APPDATA%\com.summaryai.app`; recordings: `%USERPROFILE%\summaryai-recordings`. Uninstalling keeps
   data unless "Delete the application data" is ticked.
-- **Network:** only one-off model downloads from GitHub. No telemetry (checked by an automated test).
+- **Network:** only one-off model downloads from GitHub and Hugging Face (Liquid AI). No telemetry (checked by an automated test).
 - **What's inside:** NVIDIA Parakeet TDT 0.6B v3 + Silero VAD via sherpa-onnx (speech to text), Google
-  Gemma 4 E2B via llama.cpp (minutes, emails, answers), WeSpeaker ResNet34 (voices), Tauri + React.
+  Liquid AI LFM2-2.6B-Transcript via llama.cpp (minutes of English meetings), Google Gemma 4 E2B via
+  llama.cpp (French minutes, emails, answers), WeSpeaker ResNet34 (voices), Tauri + React.
   Full list with licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **Build from source** (Rust, Node.js 22, CMake, a C/C++ compiler):
 

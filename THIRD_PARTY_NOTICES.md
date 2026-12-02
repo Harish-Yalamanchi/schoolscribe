@@ -8,7 +8,8 @@ its own licence. Models are downloaded on first use and are not modified.
 |---|---|---|---|
 | NVIDIA Parakeet TDT 0.6B v3 (int8, sherpa-onnx export) | Speech to text | CC-BY-4.0 — © NVIDIA | github.com/k2-fsa/sherpa-onnx releases (`asr-models`) |
 | Silero VAD | Detecting speech | MIT — © Silero Team | github.com/k2-fsa/sherpa-onnx releases (`asr-models`) |
-| Google Gemma 4 E2B instruct, GGUF Q4_K_M | Writing minutes | Apache 2.0 — © Google | SchoolScribe's GitHub release (`models-v1`) |
+| Liquid AI LFM2-2.6B-Transcript, GGUF Q4_K_M | Writing minutes of English meetings | LFM Open License v1.0 — © Liquid AI (free for organisations under US$10M annual revenue; see https://www.liquid.ai/lfm-license) | huggingface.co/LiquidAI/LFM2-2.6B-Transcript-GGUF |
+| Google Gemma 4 E2B instruct, GGUF Q4_K_M | Minutes of French meetings, emails, answers, summary tools | Apache 2.0 — © Google | SchoolScribe's GitHub release (`models-v1`) |
 | WeSpeaker ResNet34 (VoxCeleb, LM) | Telling speakers apart | CC-BY-4.0 — © WeNet community | github.com/k2-fsa/sherpa-onnx releases (`speaker-recongition-models`) |
 
 CC-BY-4.0 requires attribution: the models above are used under https://creativecommons.org/licenses/by/4.0/.

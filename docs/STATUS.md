@@ -47,6 +47,19 @@ messy sample with notes: "French bag" -> "French enrichment", misheard "equity b
 smaller, 67 s -> 36 s. Tried and rejected: pushier "Decisions" wording (model turned a suggestion into an
 agreement) and a worked example (copy risk). Not done: Parakeet hotwords (unproven for this model), cloud
 model option (owner rule). Long-meeting (chunked) path covered by unit tests only.
+**LFM2-2.6B-Transcript for English minutes (2 Dec, 0.6.2 Windows build for testing):** owner's request.
+Liquid AI's meeting-summary model (Q4_K_M, 1,563,669,248 bytes, sha256 74832bbf…eac6) from
+huggingface.co/LiquidAI/LFM2-2.6B-Transcript-GGUF (not gated; LFM Open License v1.0, fine for an individual
+publishing a free app; noted in THIRD_PARTY_NOTICES and Settings). Downloaded on first "write minutes"
+(progress shown; falls back to Gemma on failure); also in Settings → AI models. Used when the transcript
+isn't French (`prepare::looks_french`) and the meeting fits one pass (16K context, ~60 min); otherwise
+Gemma. Prompt follows Liquid's recipe (system prompt, header with title/date/time/duration/participants,
+"----------", "**Speaker**: text"), temperature 0.3, our template sections, format-only pattern for
+action items, title line before the first section stripped. llama-cpp-2 0.1.161 runs it and applies its
+own chat template. Real test on the messy sample: more detail than Gemma (bus booked, deferral recorded,
+cleaner grouping) but less careful (kept misheard "equity budget", read an ambiguous Year 1 question as
+about the French program, one odd action line); 50 s vs Gemma 36 s. Verdict needs real meetings.
+Tests: 112 Rust, 25 TS.
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):

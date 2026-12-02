@@ -1,4 +1,8 @@
-//! SchoolScribe local meeting summaries: llama.cpp (via llama-cpp-2) running Gemma 4 E2B on the CPU.
+//! SchoolScribe local meeting summaries: llama.cpp (via llama-cpp-2) on the CPU.
+//!
+//! Two models: LFM2-2.6B-Transcript (trained for meeting summaries, English) writes the minutes of
+//! English meetings in one pass; Gemma 4 E2B writes French minutes, emails, Ask answers and the summary
+//! tools.
 //!
 //! Light on the laptop: the model is loaded only for a summary and dropped afterwards (the caller
 //! owns `Summarizer`), thread count is capped by the caller, and long transcripts are summarised in
@@ -25,7 +29,15 @@ use llama_cpp_2::sampling::LlamaSampler;
 use serde::Serialize;
 
 pub const MODEL_FILE: &str = "gemma-4-E2B-it-Q4_K_M.gguf";
+pub const TRANSCRIPT_MODEL_FILE: &str = "LFM2-2.6B-Transcript-Q4_K_M.gguf";
+/// Context for Gemma (prompt + answer).
 const N_CTX: u32 = 8192;
+/// LFM2-Transcript has few attention layers, so a long context is cheap: a ~60-minute meeting fits.
+const TRANSCRIPT_N_CTX: u32 = 16384;
+/// LFM2-Transcript's recommended system prompt and temperature (Liquid AI's model card).
+const TRANSCRIPT_SYSTEM: &str =
+    "You are an expert meeting analyst. Analyze the transcript carefully and provide clear, accurate information based on the content.";
+const TRANSCRIPT_TEMPERATURE: f32 = 0.3;
 const N_BATCH: usize = 256; // smaller batches = smaller compute buffers (less RAM)
 const MAX_NEW_TOKENS: usize = 800;
 /// Lower temperature for the final minutes: steadier, closer to the material.
@@ -39,6 +51,30 @@ const TEACHER_NOTES_MAX_TOKENS: usize = 1000;
 
 pub fn model_path(app_data: &Path) -> PathBuf {
     app_data.join("models").join("summary").join(MODEL_FILE)
+}
+
+pub fn transcript_model_path(app_data: &Path) -> PathBuf {
+    app_data.join("models").join("summary").join(TRANSCRIPT_MODEL_FILE)
+}
+
+/// Which model a `Summarizer` holds (they need different prompt formats).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Gemma,
+    Transcript,
+}
+
+/// Facts for the header LFM2-Transcript expects above the transcript.
+pub struct MeetingInfo<'a> {
+    pub title: &'a str,
+    /// e.g. "Tuesday 2 December 2026"
+    pub date: &'a str,
+    /// e.g. "3:30 pm"
+    pub time: &'a str,
+    /// e.g. "45 minutes"
+    pub duration: &'a str,
+    /// e.g. "You, Speaker 1, Speaker 2"
+    pub participants: &'a str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -66,6 +102,7 @@ fn backend() -> anyhow::Result<&'static LlamaBackend> {
 pub struct Summarizer {
     model: LlamaModel,
     threads: i32,
+    kind: Kind,
 }
 
 impl Summarizer {
@@ -75,7 +112,53 @@ impl Summarizer {
         }
         let model = LlamaModel::load_from_file(backend()?, model_path, &LlamaModelParams::default())
             .context("The summary model file is missing or damaged")?;
-        Ok(Self { model, threads: threads.clamp(1, 4) })
+        let name = model_path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let kind = if name.starts_with("LFM2") { Kind::Transcript } else { Kind::Gemma };
+        Ok(Self { model, threads: threads.clamp(1, 4), kind })
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    fn n_ctx(&self) -> u32 {
+        match self.kind {
+            Kind::Gemma => N_CTX,
+            Kind::Transcript => TRANSCRIPT_N_CTX,
+        }
+    }
+
+    /// Can LFM2-Transcript take this meeting in one pass? (`turns` as from
+    /// `prepare::transcript_for_transcript_model`.)
+    pub fn fits_in_one_pass(&self, turns: &str, notes: Option<&str>) -> bool {
+        let used = self.count_tokens(turns) + notes.map_or(0, |n| self.count_tokens(n).min(TEACHER_NOTES_MAX_TOKENS));
+        used + 900 /* instructions + header */ + MAX_NEW_TOKENS <= self.n_ctx() as usize
+    }
+
+    /// Minutes from LFM2-Transcript in one pass, in the layout of `template`. `turns` are
+    /// "**Speaker**: text" lines. Blocking; checks `cancel` between tokens.
+    pub fn minutes_from_transcript_model(
+        &self,
+        info: &MeetingInfo,
+        turns: &str,
+        notes: Option<&str>,
+        template: Option<&str>,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> anyhow::Result<String> {
+        if self.kind != Kind::Transcript {
+            bail!("minutes_from_transcript_model needs the LFM2-Transcript model");
+        }
+        if turns.trim().is_empty() {
+            bail!("This meeting has no transcript to summarise.");
+        }
+        let count = |s: &str| self.count_tokens(s);
+        let notes = notes.map(str::trim).filter(|n| !n.is_empty()).map(|n| cut_to_tokens(n, TEACHER_NOTES_MAX_TOKENS, &count));
+        on_progress(Progress { stage: "writing".into(), done: 0, total: 1 });
+        let user = transcript_model_prompt(info, turns, notes.as_deref(), templates::by_id(template));
+        let out = self.generate_full(Some(TRANSCRIPT_SYSTEM), &user, MAX_NEW_TOKENS, TRANSCRIPT_TEMPERATURE, cancel)?;
+        on_progress(Progress { stage: "writing".into(), done: 1, total: 1 });
+        Ok(from_first_section(&out, template))
     }
 
     /// Markdown summary from the transcript plus the teacher's own notes (if any). Blocking;
@@ -132,12 +215,24 @@ impl Summarizer {
 
     /// llama.cpp's built-in (non-Jinja) template formatter doesn't know Gemma 4's markers, so fall
     /// back to Gemma 4's documented turn format (`<|turn>role\n…<turn|>`) when it fails.
-    fn format_prompt(&self, user_text: &str) -> anyhow::Result<String> {
+    /// The model's own chat template when llama.cpp can apply it; otherwise the documented format of
+    /// the model (Gemma 4 turns, or ChatML for LFM2).
+    fn format_chat(&self, system: Option<&str>, user_text: &str) -> anyhow::Result<String> {
         let templated = self.model.chat_template(None).ok().and_then(|t| {
-            let msg = LlamaChatMessage::new("user".into(), user_text.into()).ok()?;
-            self.model.apply_chat_template(&t, &[msg], true).ok()
+            let mut msgs = Vec::new();
+            if let Some(sys) = system {
+                msgs.push(LlamaChatMessage::new("system".into(), sys.into()).ok()?);
+            }
+            msgs.push(LlamaChatMessage::new("user".into(), user_text.into()).ok()?);
+            self.model.apply_chat_template(&t, &msgs, true).ok()
         });
-        Ok(templated.unwrap_or_else(|| gemma4_prompt(user_text)))
+        Ok(templated.unwrap_or_else(|| match self.kind {
+            Kind::Gemma => gemma4_prompt(&match system {
+                Some(sys) => format!("{sys}\n\n{user_text}"),
+                None => user_text.to_string(),
+            }),
+            Kind::Transcript => chatml_prompt(system, user_text),
+        }))
     }
 
     fn count_tokens(&self, text: &str) -> usize {
@@ -154,17 +249,22 @@ impl Summarizer {
     }
 
     fn generate_with(&self, user_text: &str, max_new: usize, temperature: f32, cancel: &AtomicBool) -> anyhow::Result<String> {
-        let prompt = self.format_prompt(user_text)?;
+        self.generate_full(None, user_text, max_new, temperature, cancel)
+    }
+
+    fn generate_full(&self, system: Option<&str>, user_text: &str, max_new: usize, temperature: f32, cancel: &AtomicBool) -> anyhow::Result<String> {
+        let prompt = self.format_chat(system, user_text)?;
         let vocab = self.model.vocab();
-        // The template usually starts with <bos>; only add it ourselves if it doesn't.
-        let add_bos = !prompt.starts_with("<bos>");
+        // The template usually starts with the begin-of-text token; only add it ourselves if it doesn't.
+        let add_bos = !(prompt.starts_with("<bos>") || prompt.starts_with("<|startoftext|>"));
         let tokens = vocab.tokenize(prompt.as_bytes(), add_bos, true);
-        if tokens.len() + max_new > N_CTX as usize {
+        let n_ctx = self.n_ctx();
+        if tokens.len() + max_new > n_ctx as usize {
             bail!("This part of the transcript is too long for the summary model ({} tokens).", tokens.len());
         }
 
         let params = LlamaContextParams::default()
-            .with_n_ctx(NonZeroU32::new(N_CTX))
+            .with_n_ctx(NonZeroU32::new(n_ctx))
             .with_n_batch(N_BATCH as u32)
             .with_n_ubatch(128)
             .with_n_threads(self.threads)
@@ -299,6 +399,69 @@ Skip anything unclear. At most 8 bullets. No headings, no introduction, and don'
     )
 }
 
+/// ChatML, which LFM2 models use.
+fn chatml_prompt(system: Option<&str>, user_text: &str) -> String {
+    let sys = system.map(|s| format!("<|im_start|>system\n{s}<|im_end|>\n")).unwrap_or_default();
+    format!("<|startoftext|>{sys}<|im_start|>user\n{user_text}<|im_end|>\n<|im_start|>assistant\n")
+}
+
+/// The single user message LFM2-Transcript was trained on: instructions, a header, a "----------"
+/// line, then "**Speaker**: text" lines.
+fn transcript_model_prompt(info: &MeetingInfo, turns: &str, notes: Option<&str>, template: &templates::Template) -> String {
+    let note = if template.note.is_empty() { String::new() } else { format!(" {}", template.note) };
+    let notes_block = match notes {
+        Some(n) => format!(
+            "\n\nThe teacher typed these notes during the meeting. They are spelled correctly: use them \
+together with the transcript, and when names, words or numbers differ, follow the notes.\n{n}"
+        ),
+        None => String::new(),
+    };
+    format!(
+        "Write the minutes of this school meeting ({kind}) in Markdown, using exactly these sections, each \
+starting with its \"## \" heading:\n{sections}\nUse Australian English. Only include what was actually said; \
+never invent names, dates or decisions. The transcript was made by speech recognition, so skip words or \
+lines that are garbled. If a section has nothing, write \"Not discussed.\"{note}{notes_block}\n\n\
+Title: {title}\nDate: {date}\nTime: {time}\nDuration: {duration}\nParticipants: {participants}\n\n----------\n\n{turns}",
+        kind = template.name.to_lowercase(),
+        sections = transcript_model_sections(template),
+        title = info.title,
+        date = info.date,
+        time = info.time,
+        duration = info.duration,
+        participants = info.participants,
+    )
+}
+
+/// The template's sections for LFM2, with action items described as a fixed one-line pattern
+/// (placeholders only, so there is no example content to copy).
+fn transcript_model_sections(template: &templates::Template) -> String {
+    template
+        .sections
+        .iter()
+        .map(|(h, i)| {
+            if *h == "Action items" {
+                format!("## {h}
+(one bullet per task, in this pattern: - **Person** — task — deadline. Write \"no date\" if no deadline was said, and \"Unassigned\" instead of a name only if nobody took the task)
+")
+            } else {
+                format!("## {h}
+({i})
+")
+            }
+        })
+        .collect()
+}
+
+/// Keeps the minutes from the first expected section heading on (drops a title line the model adds).
+pub fn from_first_section(markdown: &str, template: Option<&str>) -> String {
+    let t = templates::by_id(template);
+    let first = format!("## {}", t.sections[0].0);
+    match markdown.find(&first) {
+        Some(i) => markdown[i..].trim().to_string(),
+        None => markdown.trim().to_string(),
+    }
+}
+
 fn gemma4_prompt(user_text: &str) -> String {
     format!("<bos><|turn>user\n{user_text}<turn|>\n<|turn>model\n")
 }
@@ -399,6 +562,33 @@ mod tests {
     }
 
     #[test]
+    fn transcript_model_prompt_follows_the_trained_layout() {
+        let info = MeetingInfo { title: "Staff", date: "Tuesday 2 December 2026", time: "3:30 pm", duration: "40 minutes", participants: "You, Speaker 1" };
+        let p = transcript_model_prompt(&info, "**You**: Hello.\n**Speaker 1**: Hi.", Some("Book hall"), templates::by_id(None));
+        assert!(p.contains("## Overview") && p.contains("## Action items"));
+        assert!(p.contains("Title: Staff\nDate: Tuesday 2 December 2026\nTime: 3:30 pm\nDuration: 40 minutes\nParticipants: You, Speaker 1"));
+        assert!(p.contains("\n----------\n\n**You**: Hello."), "{p}");
+        assert!(p.contains("Book hall") && p.find("Book hall").unwrap() < p.find("----------").unwrap());
+        assert_eq!(
+            chatml_prompt(Some("SYS"), "U"),
+            "<|startoftext|><|im_start|>system\nSYS<|im_end|>\n<|im_start|>user\nU<|im_end|>\n<|im_start|>assistant\n"
+        );
+    }
+
+    #[test]
+    fn leading_title_is_dropped() {
+        assert_eq!(from_first_section("## Staff Meeting Minutes - 2 Dec
+
+## Overview
+Hi", None), "## Overview
+Hi");
+        assert_eq!(from_first_section("No headings at all", None), "No headings at all");
+        let sec = transcript_model_sections(templates::by_id(None));
+        assert!(sec.contains("- **Person** — task — deadline") && sec.contains("## Overview
+(2–4 sentences)"));
+    }
+
+    #[test]
     fn strips_thinking() {
         assert_eq!(clean_output("<think>hmm</think>\n## Overview\nHi"), "## Overview\nHi");
         assert_eq!(clean_output("  ## Overview  "), "## Overview");
@@ -470,6 +660,38 @@ mod tests {
         }
     }
 
+    /// Needs the LFM2 model: SA_TRANSCRIPT_MODEL=<gguf>, SA_TRANSCRIPT=<"[mm:ss] Speaker: text" file>,
+    /// optional SA_NOTES=<txt>. Prints the minutes LFM2-Transcript writes.
+    #[test]
+    #[ignore]
+    fn integration_transcript_model() {
+        let model = std::env::var("SA_TRANSCRIPT_MODEL").expect("SA_TRANSCRIPT_MODEL");
+        let raw = std::fs::read_to_string(std::env::var("SA_TRANSCRIPT").expect("SA_TRANSCRIPT")).unwrap();
+        let notes = std::env::var("SA_NOTES").ok().map(|p| std::fs::read_to_string(p).unwrap());
+        let parsed: Vec<(Option<&str>, &str)> = raw
+            .lines()
+            .map(|l| l.split_once("] ").map_or(l, |(_, rest)| rest))
+            .map(|l| match l.split_once(": ") {
+                Some((who, text)) if who.len() < 20 => (Some(who), text),
+                _ => (None, l),
+            })
+            .collect();
+        let lines: Vec<prepare::Line> = parsed.iter().map(|&(speaker, text)| prepare::Line { speaker, text }).collect();
+        let turns = prepare::transcript_for_transcript_model(&lines);
+        let participants = prepare::participants(&lines);
+        let t = std::time::Instant::now();
+        let s = Summarizer::load(Path::new(&model), 4).unwrap();
+        assert_eq!(s.kind(), Kind::Transcript);
+        let shown = s.format_chat(Some("SYS"), "hello").unwrap();
+        println!("chat format: {shown:?}");
+        println!("fits in one pass: {}", s.fits_in_one_pass(&turns, notes.as_deref()));
+        let info = MeetingInfo { title: "Staff meeting", date: "Tuesday 2 December 2026", time: "3:30 pm", duration: "2 minutes", participants: &participants };
+        let out = s.minutes_from_transcript_model(&info, &turns, notes.as_deref(), None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        println!("--- {:.1}s
+{out}", t.elapsed().as_secs_f32());
+        assert!(out.contains("## Overview"));
+    }
+
     /// Needs the model: SA_SUMMARY_MODEL=<path to gguf>, SA_TRANSCRIPT=<txt file>.
     #[test]
     #[ignore]
@@ -491,7 +713,7 @@ mod tests {
         let notes = std::env::var("SA_NOTES").ok().map(|p| std::fs::read_to_string(p).unwrap());
         let t = std::time::Instant::now();
         let s = Summarizer::load(Path::new(&model), 4).unwrap();
-        let shown = s.format_prompt("hello").unwrap();
+        let shown = s.format_chat(None, "hello").unwrap();
         println!("chat format starts: {:?}", &shown[..shown.len().min(60)]);
         let out = s
             .summarize("Staff meeting", &text, notes.as_deref(), None, &AtomicBool::new(false), &mut |p| println!("{p:?}"))

@@ -385,44 +385,94 @@ pub async fn summarize_meeting(app: AppHandle, state: State<'_, AppState>, id: S
 }
 
 async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<String, String> {
-    {
-        let meeting = state.store.get_meeting(id).map_err(err)?.ok_or("That meeting no longer exists.")?;
-        let segments = state.store.segments(id).map_err(err)?;
-        // What the model reads: fillers dropped, one speaker's lines merged, no timestamps.
-        let lines: Vec<sa_summary::prepare::Line> =
-            segments.iter().map(|s| sa_summary::prepare::Line { speaker: s.speaker.as_deref(), text: &s.text }).collect();
-        let transcript = sa_summary::prepare::transcript_for_model(&lines);
-        if let Some(free) = crate::guard::free_ram_bytes() {
-            if free < crate::guard::MIN_FREE_RAM_FOR_SUMMARY {
-                return Err(format!(
-                    "Not enough free memory for a summary right now ({:.1} GB free, about 3 GB needed). Close some apps or tabs and try again.",
-                    free as f64 / 1e9
-                ));
-            }
+    use sa_summary::prepare;
+    let meeting = state.store.get_meeting(id).map_err(err)?.ok_or("That meeting no longer exists.")?;
+    let segments = state.store.segments(id).map_err(err)?;
+    // What the model reads: fillers dropped, one speaker's lines merged, no timestamps.
+    let lines: Vec<prepare::Line> = segments.iter().map(|s| prepare::Line { speaker: s.speaker.as_deref(), text: &s.text }).collect();
+    let transcript = prepare::transcript_for_model(&lines);
+    let turns = prepare::transcript_for_transcript_model(&lines);
+    let participants = prepare::participants(&lines);
+    if let Some(free) = crate::guard::free_ram_bytes() {
+        if free < crate::guard::MIN_FREE_RAM_FOR_SUMMARY {
+            return Err(format!(
+                "Not enough free memory for a summary right now ({:.1} GB free, about 3 GB needed). Close some apps or tabs and try again.",
+                free as f64 / 1e9
+            ));
         }
-        let notes = state.store.notes(id).map_err(err)?;
-        if transcript.trim().is_empty() && notes.as_deref().is_none_or(|n| n.trim().is_empty()) {
-            return Err("This meeting has no transcript or notes to summarise.".into());
-        }
-        let model_path = sa_summary::model_path(&state.app_data);
-        let progress_app = app.clone();
-        let cancel = std::sync::Arc::clone(&state.cancel_summary);
-        let markdown = blocking(move || {
-            let _low = crate::guard::BackgroundPriority::new();
-            let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-            let threads = (cores / 2).clamp(1, 4) as i32;
-            let _ = progress_app.emit("summary-progress", sa_summary::Progress { stage: "loading".into(), done: 0, total: 1 });
-            let summarizer = sa_summary::Summarizer::load(&model_path, threads)?;
-            let out = summarizer.summarize(&meeting.title, &transcript, notes.as_deref(), meeting.template.as_deref(), &cancel, &mut |p| {
-                let _ = progress_app.emit("summary-progress", p);
-            });
-            drop(summarizer); // free the ~3 GB model straight away
-            out
-        })
-        .await?;
-        state.store.save_summary(id, &markdown, sa_summary::MODEL_FILE).map_err(err)?;
-        Ok(markdown)
     }
+    let notes = state.store.notes(id).map_err(err)?;
+    if transcript.trim().is_empty() && notes.as_deref().is_none_or(|n| n.trim().is_empty()) {
+        return Err("This meeting has no transcript or notes to summarise.".into());
+    }
+
+    // English meetings: LFM2-Transcript (trained for meeting minutes). French meetings, meetings with
+    // notes only, or if the minutes model can't be downloaded: Gemma, as before.
+    let english = !transcript.trim().is_empty() && !prepare::looks_french(&transcript);
+    let mut use_transcript_model = false;
+    if english {
+        let progress_app = app.clone();
+        let result = sa_summary::download::download(&state.app_data, &sa_summary::download::TRANSCRIPT, &state.cancel_summary, move |p| {
+            const MB: u64 = 1_000_000;
+            let _ = progress_app.emit(
+                "summary-progress",
+                sa_summary::Progress { stage: "downloading".into(), done: (p.downloaded / MB) as u32, total: (p.total / MB) as u32 },
+            );
+        })
+        .await;
+        match result {
+            Ok(()) => use_transcript_model = true,
+            Err(e) if state.cancel_summary.load(Ordering::SeqCst) => return Err(format!("{e:#}")),
+            Err(e) => log::warn!("minutes model unavailable, using Gemma: {e:#}"),
+        }
+    }
+
+    let gemma_path = sa_summary::model_path(&state.app_data);
+    let lfm2_path = sa_summary::transcript_model_path(&state.app_data);
+    let progress_app = app.clone();
+    let cancel = std::sync::Arc::clone(&state.cancel_summary);
+    let (title, template) = (meeting.title.clone(), meeting.template.clone());
+    let (date, time, duration) = meeting_header(&meeting);
+    let (markdown, model_name) = blocking(move || {
+        let _low = crate::guard::BackgroundPriority::new();
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let threads = (cores / 2).clamp(1, 4) as i32;
+        let mut progress = |p: sa_summary::Progress| {
+            let _ = progress_app.emit("summary-progress", p);
+        };
+        progress(sa_summary::Progress { stage: "loading".into(), done: 0, total: 1 });
+        if use_transcript_model {
+            let lfm2 = sa_summary::Summarizer::load(&lfm2_path, threads)?;
+            if lfm2.fits_in_one_pass(&turns, notes.as_deref()) {
+                let info = sa_summary::MeetingInfo { title: &title, date: &date, time: &time, duration: &duration, participants: &participants };
+                let out = lfm2.minutes_from_transcript_model(&info, &turns, notes.as_deref(), template.as_deref(), &cancel, &mut progress);
+                drop(lfm2); // free the model straight away
+                return out.map(|m| (m, sa_summary::TRANSCRIPT_MODEL_FILE));
+            }
+            drop(lfm2); // too long for one pass: Gemma's section-by-section route below
+        }
+        let gemma = sa_summary::Summarizer::load(&gemma_path, threads)?;
+        let out = gemma.summarize(&title, &transcript, notes.as_deref(), template.as_deref(), &cancel, &mut progress);
+        drop(gemma); // free the ~3 GB model straight away
+        out.map(|m| (m, sa_summary::MODEL_FILE))
+    })
+    .await?;
+    state.store.save_summary(id, &markdown, model_name).map_err(err)?;
+    Ok(markdown)
+}
+
+/// ("Tuesday 2 December 2026", "3:30 pm", "45 minutes") for the minutes model's header.
+fn meeting_header(m: &Meeting) -> (String, String, String) {
+    let (date, time) = match chrono::DateTime::parse_from_rfc3339(&m.started_at) {
+        Ok(d) => (d.format("%A %-d %B %Y").to_string(), d.format("%-I:%M %P").to_string()),
+        Err(_) => ("Not recorded".into(), "Not recorded".into()),
+    };
+    let duration = match m.duration_ms {
+        Some(ms) if ms >= 60_000 => format!("{} minutes", (ms + 30_000) / 60_000),
+        Some(_) => "under a minute".into(),
+        None => "Not recorded".into(),
+    };
+    (date, time, duration)
 }
 
 #[tauri::command]
@@ -472,6 +522,22 @@ pub async fn download_summary_model(app: AppHandle, state: State<'_, AppState>) 
     state.cancel_summary_download.store(false, Ordering::SeqCst);
     let progress_app = app.clone();
     let result = sa_summary::download::download_model(&state.app_data, &state.cancel_summary_download, move |p| {
+        let _ = progress_app.emit("summary-model-progress", p);
+    })
+    .await;
+    state.summary_model_downloading.store(false, Ordering::SeqCst);
+    result.map_err(err)
+}
+
+/// Downloads LFM2-2.6B-Transcript (the English minutes model) from Settings → AI models.
+#[tauri::command]
+pub async fn download_minutes_model(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if state.summary_model_downloading.swap(true, Ordering::SeqCst) {
+        return Err("A model is already downloading.".into());
+    }
+    state.cancel_summary_download.store(false, Ordering::SeqCst);
+    let progress_app = app.clone();
+    let result = sa_summary::download::download(&state.app_data, &sa_summary::download::TRANSCRIPT, &state.cancel_summary_download, move |p| {
         let _ = progress_app.emit("summary-model-progress", p);
     })
     .await;
@@ -609,6 +675,7 @@ pub fn models_overview(state: State<'_, AppState>) -> Vec<ModelInfo> {
     let speech = models::status(app);
     let speech_dir = models::models_dir(app).join("parakeet-tdt-0.6b-v3-int8");
     let summary = sa_summary::model_path(app);
+    let minutes = sa_summary::transcript_model_path(app);
     let speaker = sa_stt::speakers::speaker_model_path(app);
     vec![
         ModelInfo {
@@ -623,13 +690,23 @@ pub fn models_overview(state: State<'_, AppState>) -> Vec<ModelInfo> {
         },
         ModelInfo {
             id: "summary",
-            name: "Minutes — Google Gemma 4 E2B instruct (Q4_K_M)",
-            purpose: "Writes the minutes (overview, decisions, action items) after a meeting. Loaded only while writing, then freed.",
+            name: "Writing — Google Gemma 4 E2B instruct (Q4_K_M)",
+            purpose: "Writes the minutes of French meetings, email drafts and Ask answers, and does Shorten / More formal / Fix clarity. Loaded only while writing, then freed.",
             licence: "Apache 2.0 (Google)",
             source: "SchoolScribe's GitHub release (two parts)",
             size_bytes: sa_summary::download::TOTAL_BYTES,
             installed: summary.is_file(),
             location: summary.to_string_lossy().into_owned(),
+        },
+        ModelInfo {
+            id: "minutes",
+            name: "Minutes — Liquid AI LFM2-2.6B-Transcript (Q4_K_M)",
+            purpose: "Trained for meeting summaries: writes the minutes of English meetings in one go. Downloaded automatically the first time you write minutes. Loaded only while writing, then freed.",
+            licence: "LFM Open License v1.0 (Liquid AI) — free for organisations under US$10M annual revenue",
+            source: "Liquid AI on Hugging Face",
+            size_bytes: sa_summary::download::TRANSCRIPT.total,
+            installed: minutes.is_file(),
+            location: minutes.to_string_lossy().into_owned(),
         },
         ModelInfo {
             id: "speaker",
@@ -657,6 +734,7 @@ pub fn remove_model(state: State<'_, AppState>, id: String) -> Result<(), String
                 .and_then(|_| std::fs::remove_file(dir.join("silero_vad.onnx")))
         }
         "summary" => std::fs::remove_file(sa_summary::model_path(app)),
+        "minutes" => std::fs::remove_file(sa_summary::transcript_model_path(app)),
         "speaker" => std::fs::remove_file(sa_stt::speakers::speaker_model_path(app)),
         _ => return Err("Unknown model.".into()),
     };

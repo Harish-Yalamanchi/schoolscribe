@@ -1,9 +1,13 @@
-//! Downloads the summary model from the owner's GitHub release.
+//! Downloads the summary models.
 //!
-//! GitHub release assets are limited to 2 GiB, so the 3.1 GB GGUF is stored as two parts that are
-//! appended in order. Everything goes into `<file>.installing`; only after the total size and the
-//! SHA-256 match is it renamed to the real name, so a half-finished file never looks installed.
-//! A dropped connection resumes with an HTTP Range request.
+//! - Gemma 4 E2B (emails, Ask, French minutes, summary tools) comes from the owner's GitHub release.
+//!   GitHub release assets are limited to 2 GiB, so the 3.1 GB GGUF is stored as two parts that are
+//!   appended in order.
+//! - LFM2-2.6B-Transcript (English minutes) comes from Liquid AI's own Hugging Face page.
+//!
+//! Everything goes into `<file>.installing`; only after the total size and the SHA-256 match is it
+//! renamed to the real name, so a half-finished file never looks installed. A dropped connection
+//! resumes with an HTTP Range request.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -15,14 +19,44 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 
-use crate::{MODEL_FILE, model_path};
+use crate::{MODEL_FILE, TRANSCRIPT_MODEL_FILE};
 
 pub const BASE_URL: &str = "https://github.com/Harish-Yalamanchi/CJC_Meeting/releases/download/models-v1";
-/// (asset suffix, size in bytes), appended in this order.
-const PARTS: [(&str, u64); 2] = [(".part1", 1_600_000_000), (".part2", 1_506_738_272)];
-pub const TOTAL_BYTES: u64 = 3_106_738_272;
-const SHA256: &str = "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8";
+pub const TRANSCRIPT_BASE_URL: &str = "https://huggingface.co/LiquidAI/LFM2-2.6B-Transcript-GGUF/resolve/main";
 const ATTEMPTS: u32 = 4;
+
+/// One downloadable model: where its parts live and what the finished file must be.
+pub struct ModelSpec {
+    pub file: &'static str,
+    pub base_url: &'static str,
+    /// (suffix appended to `file` in the URL, size in bytes), appended in this order.
+    pub parts: &'static [(&'static str, u64)],
+    pub total: u64,
+    pub sha256: &'static str,
+    /// For messages: "summary model", "minutes model".
+    pub label: &'static str,
+}
+
+pub const GEMMA: ModelSpec = ModelSpec {
+    file: MODEL_FILE,
+    base_url: BASE_URL,
+    parts: &[(".part1", 1_600_000_000), (".part2", 1_506_738_272)],
+    total: 3_106_738_272,
+    sha256: "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
+    label: "summary model",
+};
+
+pub const TRANSCRIPT: ModelSpec = ModelSpec {
+    file: TRANSCRIPT_MODEL_FILE,
+    base_url: TRANSCRIPT_BASE_URL,
+    parts: &[("", 1_563_669_248)],
+    total: 1_563_669_248,
+    sha256: "74832bbf09a5321bfd119e13c6c1fd6361517d3f085545cf00b79c7dc8cceac6",
+    label: "minutes model",
+};
+
+/// Size of the Gemma download (kept for the UI).
+pub const TOTAL_BYTES: u64 = GEMMA.total;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,14 +67,18 @@ pub struct DownloadProgress {
     pub total: u64,
 }
 
-fn installing_path(app_data: &Path) -> PathBuf {
-    model_path(app_data).with_file_name(format!("{MODEL_FILE}.installing"))
+fn target_path(app_data: &Path, spec: &ModelSpec) -> PathBuf {
+    app_data.join("models").join("summary").join(spec.file)
+}
+
+fn installing_path(app_data: &Path, spec: &ModelSpec) -> PathBuf {
+    target_path(app_data, spec).with_file_name(format!("{}.installing", spec.file))
 }
 
 /// Which part, and how far into it, a partial file of `len` bytes has reached.
-fn resume_point(len: u64) -> Option<(usize, u64)> {
+fn resume_point(parts: &[(&str, u64)], len: u64) -> Option<(usize, u64)> {
     let mut start = 0;
-    for (i, (_, size)) in PARTS.iter().enumerate() {
+    for (i, (_, size)) in parts.iter().enumerate() {
         if len < start + size {
             return Some((i, len - start));
         }
@@ -49,18 +87,29 @@ fn resume_point(len: u64) -> Option<(usize, u64)> {
     None // all parts complete
 }
 
+/// Downloads Gemma 4 E2B (unchanged entry point).
 pub async fn download_model(
     app_data: &Path,
     cancel: &AtomicBool,
     on_progress: impl Fn(DownloadProgress) + Send + Sync,
 ) -> anyhow::Result<()> {
-    let target = model_path(app_data);
+    download(app_data, &GEMMA, cancel, on_progress).await
+}
+
+/// Downloads one model described by `spec` (no-op if it is already installed).
+pub async fn download(
+    app_data: &Path,
+    spec: &ModelSpec,
+    cancel: &AtomicBool,
+    on_progress: impl Fn(DownloadProgress) + Send + Sync,
+) -> anyhow::Result<()> {
+    let target = target_path(app_data, spec);
     if target.is_file() {
         return Ok(());
     }
     let dir = target.parent().expect("model path has a folder").to_path_buf();
     tokio::fs::create_dir_all(&dir).await.context("Could not create the models folder")?;
-    let tmp = installing_path(app_data);
+    let tmp = installing_path(app_data, spec);
     let client = reqwest::Client::builder()
         .user_agent("SchoolScribe/0.6")
         .connect_timeout(Duration::from_secs(30))
@@ -70,34 +119,39 @@ pub async fn download_model(
     let mut attempt = 0;
     loop {
         let have = tokio::fs::metadata(&tmp).await.map(|m| m.len()).unwrap_or(0);
-        let Some((part, offset)) = resume_point(have) else { break };
-        match fetch_part(&client, &tmp, part, offset, have, cancel, &on_progress).await {
+        let Some((part, offset)) = resume_point(spec.parts, have) else { break };
+        match fetch_part(&client, spec, &tmp, part, offset, have, cancel, &on_progress).await {
             Ok(()) => attempt = 0,
             Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
             Err(e) => {
                 attempt += 1;
-                log::warn!("summary model download attempt {attempt} failed: {e:#}");
+                log::warn!("{} download attempt {attempt} failed: {e:#}", spec.label);
                 if attempt >= ATTEMPTS {
-                    return Err(e.context("The summary model download kept failing. Check the internet connection and try again; it will continue where it stopped"));
+                    return Err(e.context(format!(
+                        "The {} download kept failing. Check the internet connection and try again; it will continue where it stopped",
+                        spec.label
+                    )));
                 }
                 tokio::time::sleep(Duration::from_secs(3 * attempt as u64)).await;
             }
         }
     }
 
-    on_progress(DownloadProgress { stage: "checking".into(), downloaded: TOTAL_BYTES, total: TOTAL_BYTES });
+    on_progress(DownloadProgress { stage: "checking".into(), downloaded: spec.total, total: spec.total });
     let check = tmp.clone();
     let hash = tokio::task::spawn_blocking(move || sha256_hex(&check)).await??;
-    if hash != SHA256 {
+    if hash != spec.sha256 {
         let _ = tokio::fs::remove_file(&tmp).await;
-        bail!("The downloaded summary model is damaged (checksum mismatch). Please download it again.");
+        bail!("The downloaded {} is damaged (checksum mismatch). Please try again.", spec.label);
     }
-    tokio::fs::rename(&tmp, &target).await.context("Could not move the summary model into place")?;
+    tokio::fs::rename(&tmp, &target).await.with_context(|| format!("Could not move the {} into place", spec.label))?;
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fetch_part(
     client: &reqwest::Client,
+    spec: &ModelSpec,
     tmp: &Path,
     part: usize,
     offset: u64,
@@ -105,8 +159,8 @@ async fn fetch_part(
     cancel: &AtomicBool,
     on_progress: &(impl Fn(DownloadProgress) + Send + Sync),
 ) -> anyhow::Result<()> {
-    let (suffix, size) = PARTS[part];
-    let url = format!("{BASE_URL}/{MODEL_FILE}{suffix}");
+    let (suffix, size) = spec.parts[part];
+    let url = format!("{}/{}{suffix}", spec.base_url, spec.file);
     let mut req = client.get(&url);
     if offset > 0 {
         req = req.header(reqwest::header::RANGE, format!("bytes={offset}-"));
@@ -133,19 +187,19 @@ async fn fetch_part(
         }
         let chunk = chunk.context("the connection dropped")?;
         if got + chunk.len() as u64 > size {
-            bail!("the server sent more data than expected for {suffix}");
+            bail!("the server sent more data than expected for {}{suffix}", spec.file);
         }
         file.write_all(&chunk).await?;
         got += chunk.len() as u64;
         done += chunk.len() as u64;
         if last.elapsed() >= Duration::from_millis(250) {
             last = Instant::now();
-            on_progress(DownloadProgress { stage: "downloading".into(), downloaded: done, total: TOTAL_BYTES });
+            on_progress(DownloadProgress { stage: "downloading".into(), downloaded: done, total: spec.total });
         }
     }
     file.flush().await?;
     if got != size {
-        bail!("{suffix} ended early ({got} of {size} bytes)");
+        bail!("{}{suffix} ended early ({got} of {size} bytes)", spec.file);
     }
     Ok(())
 }
@@ -177,11 +231,26 @@ mod tests {
 
     #[test]
     fn resume_points() {
-        assert_eq!(resume_point(0), Some((0, 0)));
-        assert_eq!(resume_point(1_599_999_999), Some((0, 1_599_999_999)));
-        assert_eq!(resume_point(1_600_000_000), Some((1, 0)));
-        assert_eq!(resume_point(1_600_000_010), Some((1, 10)));
-        assert_eq!(resume_point(TOTAL_BYTES), None);
-        assert_eq!(PARTS.iter().map(|p| p.1).sum::<u64>(), TOTAL_BYTES);
+        let parts = GEMMA.parts;
+        assert_eq!(resume_point(parts, 0), Some((0, 0)));
+        assert_eq!(resume_point(parts, 1_599_999_999), Some((0, 1_599_999_999)));
+        assert_eq!(resume_point(parts, 1_600_000_000), Some((1, 0)));
+        assert_eq!(resume_point(parts, 1_600_000_010), Some((1, 10)));
+        assert_eq!(resume_point(parts, GEMMA.total), None);
+        // Single-file model.
+        assert_eq!(resume_point(TRANSCRIPT.parts, 5), Some((0, 5)));
+        assert_eq!(resume_point(TRANSCRIPT.parts, TRANSCRIPT.total), None);
+    }
+
+    #[test]
+    fn specs_add_up() {
+        for s in [&GEMMA, &TRANSCRIPT] {
+            assert_eq!(s.parts.iter().map(|p| p.1).sum::<u64>(), s.total, "{}", s.file);
+            assert_eq!(s.sha256.len(), 64);
+        }
+        assert_eq!(
+            format!("{}/{}{}", TRANSCRIPT.base_url, TRANSCRIPT.file, TRANSCRIPT.parts[0].0),
+            "https://huggingface.co/LiquidAI/LFM2-2.6B-Transcript-GGUF/resolve/main/LFM2-2.6B-Transcript-Q4_K_M.gguf"
+        );
     }
 }

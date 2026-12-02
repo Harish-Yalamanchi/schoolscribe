@@ -209,6 +209,8 @@ export const api = {
   summarizeMeeting: (id: string) => invoke<string>("summarize_meeting", { id }),
   cancelSummary: () => invoke<void>("cancel_summary"),
   downloadSummaryModel: () => invoke<void>("download_summary_model"),
+  /** The English minutes model (LFM2-2.6B-Transcript, 1.6 GB). */
+  downloadMinutesModel: () => invoke<void>("download_minutes_model"),
   cancelSummaryModelDownload: () => invoke<void>("cancel_summary_model_download"),
   identifySpeakers: (id: string) => invoke<SegmentRow[]>("identify_speakers", { id }),
   renameSpeaker: (id: string, old: string, next: string) => invoke<void>("rename_speaker", { id, old, new: next }),

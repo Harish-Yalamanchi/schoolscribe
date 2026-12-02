@@ -189,8 +189,9 @@ export function SettingsView() {
       <Card>
         <h2 className="text-lg font-semibold">About</h2>
         <p className="mt-2 text-sm text-muted">
-          SchoolScribe 0.6.1 — private, on-device. Speech: NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0) via sherpa-onnx. Minutes:
-          Google Gemma 4 E2B (Apache 2.0) via llama.cpp. Speakers: WeSpeaker ResNet34 (CC-BY-4.0). The microphone is
+          SchoolScribe 0.6.2 — private, on-device. Speech: NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0) via sherpa-onnx. Minutes:
+          Liquid AI LFM2-2.6B-Transcript (LFM Open License) for English meetings, Google Gemma 4 E2B (Apache 2.0) for
+          French meetings, emails and answers, both via llama.cpp. Speakers: WeSpeaker ResNet34 (CC-BY-4.0). The microphone is
           chosen automatically (virtual devices are skipped); you can change it on the Record screen.
         </p>
       </Card>

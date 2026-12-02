@@ -47,6 +47,7 @@ export function SummaryMarkdown({ markdown }: { markdown: string }) {
 }
 
 const STAGE: Record<string, string> = {
+  downloading: "Downloading the minutes model (one time, about 1.6 GB)…",
   loading: "Loading the summary model…",
   reading: "Reading the transcript…",
   writing: "Writing the summary…",
