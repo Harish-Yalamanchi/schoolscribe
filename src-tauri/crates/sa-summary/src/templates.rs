@@ -20,7 +20,7 @@ pub const DEFAULT_TEMPLATE: &str = "staff";
 
 const ACTIONS: (&str, &str) = (
     "Action items",
-    "bullets: **Who** — what — by when. Only give a date if one was said for that task; otherwise write \"no date\". Write \"unassigned\" if nobody was named.",
+    "bullets: **Who** — what — by when. Name a person only if the task was given to them or they said they would do it; the person who raised an issue is not automatically its owner. Otherwise write \"owner not confirmed\". Only give a date if one was said for that task; otherwise write \"no date\".",
 );
 
 /// Shared wording: what counts as a decision (tested on the real model; vaguer wording gave either

@@ -85,6 +85,12 @@ proposal; but topics fragmented (8 topics, mechanical overview), French-program 
 actions (Millie vs "Speaker 4", Eleanor vs "Speaker 2"), two genuine items flagged only because the model
 cited the wrong turn number, 81 s vs ~35 s for prose. Next candidate: keep prose minutes and add the code
 checks (numbers, owners, hedged "decisions") as a zero-model-time post-check.
+**Round table on model choice (3 Dec, ~US$0.12):** unanimous: keep Gemma 4 E2B as the single default, drop
+the user-facing Qwen choice (keep Qwen as an internal challenger), no new model or automatic E4B on 16 GB
+laptops without measured gains. Gemma 4 E2B/E4B licence verified as Apache 2.0 on the official model cards.
+Owner rule added to every template's Action items ("name a person only if the task was given to them or they
+said they would do it; otherwise 'owner not confirmed'"); real Gemma on both samples: no change either way.
+Verdict: cjc-meet `tools/roundtable/runs/model-choice-verdict.md`.
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):
