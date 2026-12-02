@@ -5,6 +5,7 @@
 //! chunks so the context (and its memory) stays small.
 
 pub mod ask;
+pub mod prepare;
 pub mod download;
 pub mod email;
 pub mod templates;
@@ -27,6 +28,8 @@ pub const MODEL_FILE: &str = "gemma-4-E2B-it-Q4_K_M.gguf";
 const N_CTX: u32 = 8192;
 const N_BATCH: usize = 256; // smaller batches = smaller compute buffers (less RAM)
 const MAX_NEW_TOKENS: usize = 800;
+/// Lower temperature for the final minutes: steadier, closer to the material.
+const MINUTES_TEMPERATURE: f32 = 0.2;
 /// Transcript tokens that fit in one pass next to the prompt and the answer.
 const SINGLE_PASS_TOKENS: usize = 5500;
 const CHUNK_TOKENS: usize = 3500;
@@ -92,7 +95,8 @@ impl Summarizer {
         if transcript.is_empty() && notes.is_none() {
             bail!("This meeting has no transcript or notes to summarise.");
         }
-        let source = if count(transcript) <= SINGLE_PASS_TOKENS {
+        let chunked = count(transcript) > SINGLE_PASS_TOKENS;
+        let source = if !chunked {
             transcript.to_string()
         } else {
             let chunks = split_by_tokens(transcript, CHUNK_TOKENS, &count);
@@ -101,10 +105,10 @@ impl Summarizer {
             for (i, chunk) in chunks.iter().enumerate() {
                 on_progress(Progress { stage: "reading".into(), done: i as u32, total });
                 let prompt = notes_prompt(title, chunk, i + 1, chunks.len());
-                notes.push(format!("Part {}:\n{}", i + 1, self.generate(&prompt, NOTES_MAX_TOKENS, cancel)?));
+                notes.push(self.generate(&prompt, NOTES_MAX_TOKENS, cancel)?);
             }
             on_progress(Progress { stage: "reading".into(), done: total, total });
-            let mut joined = notes.join("\n\n");
+            let mut joined = strip_part_labels(&notes.join("\n"));
             // Very long meetings: condense the notes again until they fit one final pass.
             let mut rounds = 0;
             while count(&joined) > SINGLE_PASS_TOKENS && rounds < 3 {
@@ -115,12 +119,13 @@ impl Summarizer {
                 for (i, p) in parts.iter().enumerate() {
                     condensed.push(self.generate(&notes_prompt(title, p, i + 1, n), NOTES_MAX_TOKENS, cancel)?);
                 }
-                joined = condensed.join("\n\n");
+                joined = strip_part_labels(&condensed.join("\n"));
             }
             joined
         };
         on_progress(Progress { stage: "writing".into(), done: 0, total: 1 });
-        let out = self.generate(&summary_prompt(title, &source, notes.as_deref(), templates::by_id(template)), MAX_NEW_TOKENS, cancel)?;
+        let prompt = summary_prompt(title, &source, chunked, notes.as_deref(), templates::by_id(template));
+        let out = self.generate_with(&prompt, MAX_NEW_TOKENS, MINUTES_TEMPERATURE, cancel)?;
         on_progress(Progress { stage: "writing".into(), done: 1, total: 1 });
         Ok(out)
     }
@@ -213,26 +218,60 @@ impl Summarizer {
 }
 
 const RULES: &str = "You write minutes for meetings in Australian schools. Use Australian English. \
-Only use facts stated in the transcript; never invent names, dates or decisions. Keep people's names \
-exactly as written in the transcript. If a section has nothing, write \"Not discussed.\"";
+Only use facts stated in the material; never invent names, dates or decisions. If a section has nothing, \
+write \"Not discussed.\"";
 
-fn summary_prompt(title: &str, source: &str, notes: Option<&str>, template: &templates::Template) -> String {
+/// Said before any automatic transcript: small models do better when told the input is noisy.
+const MESSY: &str = "The transcript was made automatically by speech recognition, so it is messy: some \
+words are misheard and some lines are garbled or cut off. Skip anything you can't understand rather than \
+guessing, and never repeat an obviously misheard phrase.";
+
+fn summary_prompt(title: &str, source: &str, chunked: bool, notes: Option<&str>, template: &templates::Template) -> String {
     let note = if template.note.is_empty() { String::new() } else { format!("{}\n", template.note) };
-    let teacher_notes = match notes {
-        Some(n) => format!(
-            "\nNotes the teacher typed during the meeting (their own words; use them together with the \
-transcript, and prefer their spelling of names):\n---\n{n}\n---"
+    let (anchor, teacher_notes) = match notes {
+        Some(n) => (
+            "\nThe teacher's notes are the main source: they are typed by a person and spelled correctly. Use \
+the transcript to add detail, and when the two differ (names, words, numbers), follow the notes.",
+            format!("Teacher's notes (main source):\n---\n{n}\n---\n\n"),
         ),
-        None => String::new(),
+        None => ("", String::new()),
     };
-    let source = if source.trim().is_empty() { "(no transcript)" } else { source };
+    let (label, source) = if source.trim().is_empty() {
+        ("Transcript", "(no transcript)".to_string())
+    } else if chunked {
+        ("Facts taken from the transcript, in meeting order", source.to_string())
+    } else {
+        ("Transcript (\"speaker: what they said\")", source.to_string())
+    };
     format!(
-        "{RULES}\n{note}\nThis is a {kind}. Write the minutes for the meeting \"{title}\" from the material below, \
-in Markdown with exactly these sections:\n{sections}\n\
-Material (transcript lines are \"[mm:ss] speaker: text\"):\n---\n{source}\n---{teacher_notes}",
+        "{RULES}\n{MESSY}{anchor}\n{note}\nThis is a {kind}. Write the minutes for the meeting \"{title}\" in \
+Markdown with exactly these sections, grouping related points together:\n{sections}\n\
+{teacher_notes}{label}:\n---\n{source}\n---",
         kind = template.name.to_lowercase(),
         sections = template.sections_prompt(),
     )
+}
+
+/// Removes "Part 2:" / "**Part 3**" / "## Part 3 of 4" label lines a model may still write, so they
+/// can't leak into the minutes.
+fn strip_part_labels(text: &str) -> String {
+    text.lines().filter(|l| !is_part_label(l)).collect::<Vec<_>>().join("
+")
+}
+
+fn is_part_label(line: &str) -> bool {
+    let number = |w: &str| {
+        let w = w.trim_end_matches(':');
+        !w.is_empty() && w.chars().all(|c| c.is_ascii_digit())
+    };
+    let t = line.trim().trim_matches(|c: char| c == '*' || c == '#' || c == ':' || c.is_whitespace()).to_lowercase();
+    let Some(rest) = t.strip_prefix("part ") else { return false };
+    let w: Vec<&str> = rest.split_whitespace().collect();
+    match w.as_slice() {
+        [n] => number(n),
+        [n, "of", m] => number(n) && number(m),
+        _ => false,
+    }
 }
 
 /// The start of `text` within `max_tokens` (cut on a line or word boundary), marked if cut.
@@ -253,9 +292,10 @@ fn cut_to_tokens(text: &str, max_tokens: usize, count: &dyn Fn(&str) -> usize) -
 
 fn notes_prompt(title: &str, chunk: &str, part: usize, parts: usize) -> String {
     format!(
-        "{RULES}\n\nThis is part {part} of {parts} of the transcript of the meeting \"{title}\". Write short \
-factual notes (bullets) of what was said: topics, decisions, action items with who and when, open \
-questions. No introduction.\n---\n{chunk}\n---"
+        "{MESSY}\n\nBelow is section {part} of {parts} of the transcript of the school meeting \"{title}\". \
+List what was discussed as short factual bullets: topics, decisions, and action items (who, what, by when). \
+Skip anything unclear. At most 8 bullets. No headings, no introduction, and don't mention sections or parts.\n\
+---\n{chunk}\n---"
     )
 }
 
@@ -334,15 +374,28 @@ mod tests {
     #[test]
     fn teacher_notes_go_into_the_prompt_and_are_capped() {
         let t = templates::by_id(None);
-        let p = summary_prompt("Staff", "[00:01] You: hello", Some("Ask Priya about buses"), t);
-        assert!(p.contains("Ask Priya about buses") && p.contains("[00:01] You: hello"));
-        let p = summary_prompt("Staff", "[00:01] You: hello", None, t);
-        assert!(!p.contains("Notes the teacher typed"));
-        let p = summary_prompt("Staff", "", Some("Only notes"), t);
+        let p = summary_prompt("Staff", "You: hello", false, Some("Ask Priya about buses"), t);
+        assert!(p.contains("Ask Priya about buses") && p.contains("You: hello"));
+        assert!(p.contains("main source") && p.find("Ask Priya").unwrap() < p.find("You: hello").unwrap(), "notes come first");
+        assert!(p.contains("messy"), "says the transcript is noisy");
+        let p = summary_prompt("Staff", "You: hello", false, None, t);
+        assert!(!p.contains("Teacher's notes") && !p.contains("main source"));
+        let p = summary_prompt("Staff", "- bus booked", true, None, t);
+        assert!(p.contains("Facts taken from the transcript"));
+        let p = summary_prompt("Staff", "", false, Some("Only notes"), t);
         assert!(p.contains("(no transcript)") && p.contains("Only notes"));
         let count = |s: &str| s.split_whitespace().count();
         assert_eq!(cut_to_tokens("one two three", 5, &count), "one two three");
         assert_eq!(cut_to_tokens("one two three four", 2, &count), "one two […notes cut for length]");
+    }
+
+    #[test]
+    fn part_labels_never_reach_the_final_pass() {
+        let joined = "Part 1:\n- Bus booked for Friday\n**Part 2**\n- Reports due 28th\n## Part 3 of 4\n- Party is part 2 of the plan";
+        let out = strip_part_labels(joined);
+        assert_eq!(out, "- Bus booked for Friday\n- Reports due 28th\n- Party is part 2 of the plan");
+        let n = notes_prompt("Staff", "You: hi", 2, 3);
+        assert!(n.contains("At most 8 bullets") && n.contains("Skip anything unclear"));
     }
 
     #[test]
@@ -422,11 +475,26 @@ mod tests {
     #[ignore]
     fn integration_summarize() {
         let model = std::env::var("SA_SUMMARY_MODEL").expect("SA_SUMMARY_MODEL");
-        let text = std::fs::read_to_string(std::env::var("SA_TRANSCRIPT").expect("SA_TRANSCRIPT")).unwrap();
+        let raw = std::fs::read_to_string(std::env::var("SA_TRANSCRIPT").expect("SA_TRANSCRIPT")).unwrap();
+        // Lines like "[00:05] Speaker 2: text", prepared the way the app does it.
+        let parsed: Vec<(Option<&str>, &str)> = raw
+            .lines()
+            .map(|l| l.split_once("] ").map_or(l, |(_, rest)| rest))
+            .map(|l| match l.split_once(": ") {
+                Some((who, text)) if who.len() < 20 => (Some(who), text),
+                _ => (None, l),
+            })
+            .collect();
+        let lines: Vec<prepare::Line> = parsed.iter().map(|&(speaker, text)| prepare::Line { speaker, text }).collect();
+        let text = prepare::transcript_for_model(&lines);
+        println!("raw {} chars -> prepared {} chars", raw.len(), text.len());
+        let notes = std::env::var("SA_NOTES").ok().map(|p| std::fs::read_to_string(p).unwrap());
         let t = std::time::Instant::now();
         let s = Summarizer::load(Path::new(&model), 4).unwrap();
+        let shown = s.format_prompt("hello").unwrap();
+        println!("chat format starts: {:?}", &shown[..shown.len().min(60)]);
         let out = s
-            .summarize("Year 7 staff meeting", &text, None, None, &AtomicBool::new(false), &mut |p| println!("{p:?}"))
+            .summarize("Staff meeting", &text, notes.as_deref(), None, &AtomicBool::new(false), &mut |p| println!("{p:?}"))
             .unwrap();
         println!("--- {:.1}s\n{out}", t.elapsed().as_secs_f32());
         assert!(out.contains("## Overview"));

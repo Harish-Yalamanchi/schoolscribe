@@ -2,6 +2,13 @@
 
 All notable changes to SchoolScribe. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### Changed
+- Better minutes from messy transcripts: the AI reads a tidied copy (no "Yeah."/"Mm." lines, no
+  timestamps), is told the transcript is machine-made, treats your notes as the main source, and long
+  meetings no longer leak "Part 3" labels into the minutes.
+
 ## [0.6.0] — 2026-12-01
 
 The first release under the name **SchoolScribe** (formerly SummaryAI). Models, meetings and settings

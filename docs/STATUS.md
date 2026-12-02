@@ -37,6 +37,16 @@ on the v0.6.0 release (17,097,408 bytes; contains the Developer ID signature and
 on the way: p12 password had a hidden CR from Windows openssl (regenerated as 32 hex chars, 3DES p12),
 workflow strips CR/LF from secrets and pre-checks the cert with `security import`; APPLE_ID first held the
 wrong value. No secret values in any build log (checked). Not yet opened on a real Mac.
+**Better minutes from messy transcripts (2 Dec, not in an installer yet):** the model now reads a tidied
+transcript (`sa-summary/src/prepare.rs`: filler-only lines dropped, one speaker's lines merged, no
+timestamps; saved transcript unchanged); prompts say the transcript is machine-made and garbled lines
+should be skipped; teacher's notes come first as the main source; long meetings: pass 1 = at most 8
+factual bullets per section, and "Part N" labels are removed before the final pass; minutes at
+temperature 0.2. Chat format checked against the GGUF's own Jinja template (matches). Real Gemma 4 E2B on a
+messy sample with notes: "French bag" -> "French enrichment", misheard "equity budget" gone, input 22%
+smaller, 67 s -> 36 s. Tried and rejected: pushier "Decisions" wording (model turned a suggestion into an
+agreement) and a worked example (copy risk). Not done: Parakeet hotwords (unproven for this model), cloud
+model option (owner rule). Long-meeting (chunked) path covered by unit tests only.
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):

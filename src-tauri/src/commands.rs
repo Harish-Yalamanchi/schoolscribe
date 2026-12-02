@@ -388,13 +388,10 @@ async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<
     {
         let meeting = state.store.get_meeting(id).map_err(err)?.ok_or("That meeting no longer exists.")?;
         let segments = state.store.segments(id).map_err(err)?;
-        let transcript: String = segments
-            .iter()
-            .map(|s| {
-                let who = s.speaker.as_deref().map(|n| format!("{n}: ")).unwrap_or_default();
-                format!("[{:02}:{:02}] {who}{}\n", s.start_ms / 60_000, (s.start_ms / 1000) % 60, s.text)
-            })
-            .collect();
+        // What the model reads: fillers dropped, one speaker's lines merged, no timestamps.
+        let lines: Vec<sa_summary::prepare::Line> =
+            segments.iter().map(|s| sa_summary::prepare::Line { speaker: s.speaker.as_deref(), text: &s.text }).collect();
+        let transcript = sa_summary::prepare::transcript_for_model(&lines);
         if let Some(free) = crate::guard::free_ram_bytes() {
             if free < crate::guard::MIN_FREE_RAM_FOR_SUMMARY {
                 return Err(format!(
