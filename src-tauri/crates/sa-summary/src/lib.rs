@@ -127,7 +127,7 @@ impl Summarizer {
         let prompt = summary_prompt(title, &source, chunked, notes.as_deref(), templates::by_id(template));
         let out = self.generate_with(&prompt, MAX_NEW_TOKENS, MINUTES_TEMPERATURE, cancel)?;
         on_progress(Progress { stage: "writing".into(), done: 1, total: 1 });
-        Ok(out)
+        Ok(from_first_section(&out, template))
     }
 
     /// llama.cpp's built-in (non-Jinja) template formatter doesn't know Gemma 4's markers, so fall
@@ -299,6 +299,16 @@ Skip anything unclear. At most 8 bullets. No headings, no introduction, and don'
     )
 }
 
+/// Keeps the minutes from the first expected section heading on (drops a title line the model
+/// sometimes adds, such as "## Staff meeting").
+fn from_first_section(markdown: &str, template: Option<&str>) -> String {
+    let first = format!("## {}", templates::by_id(template).sections[0].0);
+    match markdown.find(&first) {
+        Some(i) => markdown[i..].trim().to_string(),
+        None => markdown.trim().to_string(),
+    }
+}
+
 fn gemma4_prompt(user_text: &str) -> String {
     format!("<bos><|turn>user\n{user_text}<turn|>\n<|turn>model\n")
 }
@@ -396,6 +406,25 @@ mod tests {
         assert_eq!(out, "- Bus booked for Friday\n- Reports due 28th\n- Party is part 2 of the plan");
         let n = notes_prompt("Staff", "You: hi", 2, 3);
         assert!(n.contains("At most 8 bullets") && n.contains("Skip anything unclear"));
+    }
+
+    #[test]
+    fn leading_title_is_dropped() {
+        assert_eq!(from_first_section("## Staff meeting
+
+## Overview
+Hi", None), "## Overview
+Hi");
+        assert_eq!(from_first_section("No headings at all", None), "No headings at all");
+    }
+
+    #[test]
+    fn staff_template_says_what_each_section_holds() {
+        let t = templates::by_id(Some("staff"));
+        let p = t.sections_prompt();
+        assert!(p.contains("**bold**") && p.contains("keep days, dates"));
+        assert!(p.contains("\"I think\"") && p.contains("also stay in Action items"));
+        assert!(t.note.contains("Speaker 3"));
     }
 
     #[test]

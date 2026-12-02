@@ -29,13 +29,13 @@ pub static TEMPLATES: &[Template] = &[
         name: "Staff meeting",
         description: "Whole-staff or team meeting with agenda items, decisions and actions.",
         sections: &[
-            ("Overview", "2–4 sentences"),
-            ("Key points", "bullets, one per agenda item or topic"),
-            ("Decisions", "bullets"),
+            ("Overview", "2–3 sentences: what the meeting covered and its main outcomes"),
+            ("Key points", "one bullet per agenda item or topic, starting with the topic in **bold**, then its important details in one or two sentences: keep days, dates, times, numbers and names"),
+            ("Decisions", "bullets: what was agreed or confirmed, for example a plan or date going ahead, or a person saying they will take something on (those tasks also stay in Action items). Leave out ideas said with \"I think\", \"maybe\" or \"should\", and anything still undecided"),
             ACTIONS,
-            ("Follow-ups and open questions", "bullets"),
+            ("Follow-ups and open questions", "bullets: questions left unanswered, things to be checked, and items put off to a later meeting"),
         ],
-        note: "",
+        note: "\"You\" is the staff member who recorded the meeting. Labels like \"Speaker 3\" are voices, not names: if a speaker is called by name, use the name and don't count them twice. Write for busy school staff: short, plain and professional.",
     },
     Template {
         id: "parent-teacher",

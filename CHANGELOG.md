@@ -8,6 +8,8 @@ All notable changes to SchoolScribe. Versions follow [semantic versioning](https
 - Better minutes from messy transcripts: the AI reads a tidied copy (no "Yeah."/"Mm." lines, no
   timestamps), is told the transcript is machine-made, treats your notes as the main source, and long
   meetings no longer leak "Part 3" labels into the minutes.
+- Clearer staff-meeting minutes: one bold point per agenda item, real decisions (who agreed to do what)
+  instead of "no formal decisions", and no stray title above the Overview.
 
 ## [0.6.0] — 2026-12-01
 

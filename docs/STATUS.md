@@ -47,6 +47,16 @@ messy sample with notes: "French bag" -> "French enrichment", misheard "equity b
 smaller, 67 s -> 36 s. Tried and rejected: pushier "Decisions" wording (model turned a suggestion into an
 agreement) and a worked example (copy risk). Not done: Parakeet hotwords (unproven for this model), cloud
 model option (owner rule). Long-meeting (chunked) path covered by unit tests only.
+**LFM2-2.6B-Transcript tried and removed (2 Dec):** built as 0.6.2 (English minutes from Liquid AI's meeting
+model, Gemma for French/emails/Ask); on the messy sample it was more detailed but less careful (kept a
+mishearing, misread an ambiguous question). Owner chose to go back; reverted in commit 001074f.
+**Staff-meeting prompt v3 (2 Dec):** each section now says what belongs in it: Overview = coverage +
+outcomes; Key points = one bold topic per agenda item with days/dates/numbers/names; Decisions = agreed or
+confirmed things incl. "X will …" (tasks stay in Action items), excluding "I think/maybe/should";
+Follow-ups = unanswered, to check, deferred; note: "You" = recorder, "Speaker 3" is a voice not a name.
+A title line before Overview is stripped. Real Gemma, messy sample, no notes: Decisions went from "none" to
+both real commitments, key points grouped per topic, no lost action items, speaker mix-up gone; with notes:
+similar quality to before plus grouping (one oddly worded decision). v1 and v2 tested on the way.
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):
