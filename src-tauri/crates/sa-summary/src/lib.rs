@@ -302,8 +302,9 @@ impl Summarizer {
 }
 
 const RULES: &str = "You write minutes for meetings in Australian schools. Use Australian English. \
-Only use facts stated in the material; never invent names, dates or decisions. If a section has nothing, \
-write \"Not discussed.\"";
+Only use facts stated in the material; never invent names, dates, diagnoses, opinions or agreement. Do not repeat \
+a fact across sections, except where a section asks for it (such as confirmed tasks in Action items). If a section has \
+nothing, use the fallback that section gives; otherwise write \"Not discussed.\"";
 
 /// Said before any automatic transcript: small models do better when told the input is noisy.
 /// Said for every meeting type: who "You" and "Speaker N" are.
@@ -333,7 +334,7 @@ the transcript to add detail, and when the two differ (names, words, numbers), f
     };
     format!(
         "{RULES}\n{MESSY}\n{SPEAKERS}{anchor}\n{note}\nThis is a {kind}. Write the minutes for the meeting \"{title}\" in \
-Markdown with exactly these sections, grouping related points together:\n{sections}\n\
+Markdown. Write only these headings, in this order, with no title or other heading before the first one:\n{sections}\n\
 {teacher_notes}{label}:\n---\n{source}\n---",
         kind = template.name.to_lowercase(),
         sections = template.sections_prompt(),
@@ -530,6 +531,8 @@ Hi");
         let p = t.sections_prompt();
         assert!(p.contains("**bold**") && p.contains("keep days, dates"));
         assert!(p.contains("\"I think\"") && p.contains("also stay in Action items"));
+        assert!(p.contains("Name a person only if the task was given to them"));
+        assert!(templates::by_id(Some("parent-teacher")).sections_prompt().contains("**School** or **Family**"));
         assert!(summary_prompt("Staff", "You: hi", false, None, t).contains("\"Speaker 3\" are voices"));
         // Every template: meaningful guidance for every section, and real-decision wording where used.
         for t in templates::TEMPLATES {

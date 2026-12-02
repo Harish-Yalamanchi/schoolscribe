@@ -91,6 +91,16 @@ laptops without measured gains. Gemma 4 E2B/E4B licence verified as Apache 2.0 o
 Owner rule added to every template's Action items ("name a person only if the task was given to them or they
 said they would do it; otherwise 'owner not confirmed'"); real Gemma on both samples: no change either way.
 Verdict: cjc-meet `tools/roundtable/runs/model-choice-verdict.md`.
+**Round table on template wording for Gemma (3 Dec, ~US$0.10):** each panelist rewrote two templates
+(cjc-meet `tools/roundtable/runs/templates.md`). Tested on Gemma with three made-up meetings (staff, parent,
+wellbeing): the longer panel wording did WORSE (invented a "should" decision, lost an owner, dropped a
+concern and the reading levels, added speaker labels): more rules dilute a 2B model's attention. Kept the
+shorter version-3 templates plus the panel's short shared rules (no invented diagnoses/opinions/agreement;
+don't repeat facts across sections except tasks; use each section's own fallback; only the listed headings,
+no title) and two safe additions: parent next steps start with **School** / **Family**; council records
+movers/seconders and attendance only if stated. Templates stay generic (no meeting-specific words; sample
+meetings are test data only). Known gap in both versions: "we could maybe … later" can still become an
+action item — candidate for the zero-model-time code check (flag actions/decisions that match a hedged line).
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):
