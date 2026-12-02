@@ -73,6 +73,18 @@ Qwen better on the parent meeting (right person per task, who raised concerns), 
 (repeated topics, "Speaker 4" instead of names, turned an "I think" into a decision), ~2x slower (61-79 s vs
 32-38 s). Disk: the laptop ran out of space during the download; the 12 GB debug incremental build cache was
 removed (rebuilds itself). Tests: 112 Rust, 25 TS.
+**Round table on summary quality (3 Dec, ~US$0.15, OpenRouter; school network now blocks OpenRouter too):**
+verdict in cjc-meet `tools/roundtable/runs/summary-quality-verdict.md`. Panel: one extraction pass to
+evidence rows (fact/proposal/decision/action/open, cited T#/N#, quotes for decisions/actions/numbers),
+code checks (quote recall >=0.7 + digits + names in cited turn ±1; owner = speaker or named nearby;
+digits in text must be in the source), render in code, failures to a visible "Needs check"; no
+self-refine/self-consistency/7-9B on CPU. Built as an experiment, NOT used by the app:
+`sa-summary/src/evidence.rs` (+ `Summarizer::minutes_by_evidence`, `integration_evidence`, 4 unit tests).
+Real Gemma, messy sample: valid JSON lines without a grammar; the "I think" suggestion correctly became a
+proposal; but topics fragmented (8 topics, mechanical overview), French-program details lost, duplicate
+actions (Millie vs "Speaker 4", Eleanor vs "Speaker 2"), two genuine items flagged only because the model
+cited the wrong turn number, 81 s vs ~35 s for prose. Next candidate: keep prose minutes and add the code
+checks (numbers, owners, hedged "decisions") as a zero-model-time post-check.
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):

@@ -6,6 +6,7 @@
 
 pub mod ask;
 pub mod prepare;
+pub mod evidence;
 pub mod download;
 pub mod email;
 pub mod templates;
@@ -205,6 +206,26 @@ impl Summarizer {
 
     fn count_tokens(&self, text: &str) -> usize {
         self.model.vocab().tokenize(text.as_bytes(), false, false).len()
+    }
+
+    /// Experimental: staff-meeting minutes from checked evidence rows (see `evidence`). Returns the
+    /// rendered Markdown and the checked rows. Blocking.
+    pub fn minutes_by_evidence(
+        &self,
+        title: &str,
+        lines: &[prepare::Line],
+        notes: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> anyhow::Result<(String, Vec<evidence::Checked>, String)> {
+        let turns = evidence::number_turns(lines);
+        let notes = evidence::number_notes(notes.unwrap_or(""));
+        if turns.is_empty() && notes.is_empty() {
+            bail!("This meeting has no transcript or notes to summarise.");
+        }
+        let raw = self.generate_with(&evidence::prompt(title, &turns, &notes), 1000, 0.1, cancel)?;
+        let checked: Vec<evidence::Checked> =
+            evidence::parse_rows(&raw).into_iter().map(|r| evidence::check(r, &turns, &notes)).collect();
+        Ok((evidence::render_staff(&checked), checked, raw))
     }
 
     /// One free-form generation (used by email drafting). Lower temperature = steadier wording.
@@ -591,6 +612,34 @@ Hi");
             let answer = ask::clean_answer(&raw, sources.len());
             println!("--- {q} ({:.1}s, {} sources)\n{answer}\ncited: {:?}", t.elapsed().as_secs_f32(), sources.len(), ask::cited(&answer, sources.len()));
         }
+    }
+
+    /// Experimental evidence-row minutes. Needs SA_SUMMARY_MODEL, SA_TRANSCRIPT ("[mm:ss] Speaker: text"
+    /// lines), optional SA_NOTES. Prints the raw rows, the checks and the rendered minutes.
+    #[test]
+    #[ignore]
+    fn integration_evidence() {
+        let model = std::env::var("SA_SUMMARY_MODEL").expect("SA_SUMMARY_MODEL");
+        let raw_t = std::fs::read_to_string(std::env::var("SA_TRANSCRIPT").expect("SA_TRANSCRIPT")).unwrap();
+        let notes = std::env::var("SA_NOTES").ok().map(|p| std::fs::read_to_string(p).unwrap());
+        let parsed: Vec<(Option<&str>, &str)> = raw_t
+            .lines()
+            .map(|l| l.split_once("] ").map_or(l, |(_, rest)| rest))
+            .map(|l| match l.split_once(": ") {
+                Some((who, text)) if who.len() < 20 => (Some(who), text),
+                _ => (None, l),
+            })
+            .collect();
+        let lines: Vec<prepare::Line> = parsed.iter().map(|&(speaker, text)| prepare::Line { speaker, text }).collect();
+        let t = std::time::Instant::now();
+        let s = Summarizer::load(Path::new(&model), 4).unwrap();
+        let title = std::env::var("SA_TITLE").unwrap_or("Staff meeting".into());
+        let (md, checked, raw) = s.minutes_by_evidence(&title, &lines, notes.as_deref(), &AtomicBool::new(false)).unwrap();
+        println!("--- raw model output\n{raw}\n--- checks");
+        for c in &checked {
+            println!("[{}] {} {:?} -> {}", c.row.kind, c.row.cite, c.row.text, c.problem.as_deref().unwrap_or("ok"));
+        }
+        println!("--- {:.1}s\n{md}", t.elapsed().as_secs_f32());
     }
 
     /// Needs the model: SA_SUMMARY_MODEL=<path to gguf>, SA_TRANSCRIPT=<txt file>.
