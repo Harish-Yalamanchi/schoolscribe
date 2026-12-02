@@ -230,7 +230,6 @@ pub fn run() {
             commands::rename_speaker,
             commands::cancel_summary_model_download,
             commands::save_notes,
-            commands::download_minutes_model,
             commands::ask_meetings,
         ])
         .run(tauri::generate_context!())

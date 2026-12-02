@@ -7,7 +7,7 @@ matters. It is designed so that this information stays on the computer it was re
 
 - **On-device only.** Speech-to-text, speaker separation and the AI that writes minutes, emails and
   answers all run locally. Recordings, transcripts, notes and minutes are never uploaded.
-- **Network use** is limited to one-off downloads of the AI models from GitHub and Hugging Face (Liquid AI's own page), started by the app.
+- **Network use** is limited to one-off downloads of the AI models from GitHub, started by the app.
   There are no accounts, analytics, crash reports or telemetry. An automated test
   (`cargo test -p schoolscribe privacy`) fails if new network addresses or HTTP clients appear.
 - **Never records by itself.** Every recording starts only after the teacher confirms the

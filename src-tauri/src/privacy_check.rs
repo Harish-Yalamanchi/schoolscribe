@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 const ALLOWED_URL_PREFIXES: &[&str] = &[
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/",
     "https://github.com/Harish-Yalamanchi/CJC_Meeting/releases/download/",
-    "https://huggingface.co/LiquidAI/LFM2-2.6B-Transcript-GGUF/resolve/",
     "http://{}/", // test-only local server in sa-stt's download tests
 ];
 

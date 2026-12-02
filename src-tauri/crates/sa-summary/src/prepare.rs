@@ -38,53 +38,6 @@ pub fn is_filler(text: &str) -> bool {
 
 /// The transcript as the model should read it: "Speaker: text" turns, fillers dropped, no times.
 pub fn transcript_for_model(lines: &[Line]) -> String {
-    turns(lines, |s| s.map(|s| format!("{s}: ")).unwrap_or_default())
-}
-
-/// The same for LFM2-Transcript, which was trained on "**Speaker**: text" lines. Unlabelled lines
-/// (in-room meetings before speakers are identified) become "**Speaker**".
-pub fn transcript_for_transcript_model(lines: &[Line]) -> String {
-    turns(lines, |s| format!("**{}**: ", s.unwrap_or("Speaker")))
-}
-
-/// Distinct speakers in order of first appearance ("You, Others, Speaker 2").
-pub fn participants(lines: &[Line]) -> String {
-    let mut seen: Vec<&str> = Vec::new();
-    for l in lines {
-        if let Some(s) = l.speaker {
-            if !seen.contains(&s) {
-                seen.push(s);
-            }
-        }
-    }
-    if seen.is_empty() { "Not recorded".to_string() } else { seen.join(", ") }
-}
-
-/// Common French words that are rare in English. LFM2-Transcript is English-only, so a meeting where
-/// these make up a good share of the words goes to Gemma instead.
-const FRENCH: &[&str] = &[
-    "le", "la", "les", "des", "est", "et", "je", "nous", "vous", "pour", "que", "qui", "pas", "une", "dans",
-    "avec", "sur", "c'est", "il", "elle", "ils", "mais", "ou", "donc", "alors", "très", "bien", "aussi",
-    "du", "au", "aux", "ce", "cette", "sont", "être", "avoir", "fait", "plus", "on", "ça", "oui", "non",
-    "merci", "bonjour", "élèves", "classe", "parce",
-];
-
-/// True when the text looks like French (a meeting held in French, not an English meeting about French).
-pub fn looks_french(text: &str) -> bool {
-    let (mut total, mut french) = (0usize, 0usize);
-    for w in text.split(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’')) {
-        if w.is_empty() {
-            continue;
-        }
-        total += 1;
-        if FRENCH.contains(&w.to_lowercase().replace('’', "'").as_str()) {
-            french += 1;
-        }
-    }
-    total >= 30 && french * 100 >= total * 15
-}
-
-fn turns(lines: &[Line], label: impl Fn(Option<&str>) -> String) -> String {
     let mut out = String::new();
     let mut current: Option<Option<&str>> = None;
     for line in lines {
@@ -98,7 +51,10 @@ fn turns(lines: &[Line], label: impl Fn(Option<&str>) -> String) -> String {
             if current.is_some() {
                 out.push('\n');
             }
-            out.push_str(&label(line.speaker));
+            if let Some(s) = line.speaker {
+                out.push_str(s);
+                out.push_str(": ");
+            }
             current = Some(line.speaker);
         }
         out.push_str(text);
@@ -143,22 +99,5 @@ mod tests {
             "You: Okay, let's start. First, the excursion. It's on Friday.\nSpeaker 2: I can drive.\nUnlabelled line.\n"
         );
         assert_eq!(transcript_for_model(&[l(Some("You"), "Thanks.")]), "");
-        assert_eq!(
-            transcript_for_transcript_model(&lines),
-            "**You**: Okay, let's start. First, the excursion. It's on Friday.
-**Speaker 2**: I can drive.
-**Speaker**: Unlabelled line.
-"
-        );
-        assert_eq!(participants(&lines), "You, Others, Speaker 2");
-    }
-
-    #[test]
-    fn french_meetings_are_recognised() {
-        let fr = "Bonjour à tous. Alors, pour la sortie de vendredi, les élèves de la classe de sixième partent à neuf heures. Est-ce que vous avez les autorisations des parents ? Oui, je les ai presque toutes, il en manque deux. Très bien, merci. Ensuite, c'est le bulletin : il faut finir les commentaires avant le vingt-huit.";
-        assert!(looks_french(fr));
-        let en = "Okay, first item is the French enrichment program for next term. We run it on Wednesday afternoons for the Year 6 students who are ready for the DELF. Vincent can take the first group from week two, and we need a CRT to cover his class. Merci, as they say. Next, the athletics carnival on the 21st.";
-        assert!(!looks_french(en));
-        assert!(!looks_french("Oui."), "too short to judge");
     }
 }

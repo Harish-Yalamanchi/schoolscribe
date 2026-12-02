@@ -2,13 +2,7 @@
 
 All notable changes to SchoolScribe. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased (0.6.2, Windows build for testing)
-
-### Added
-- **A model trained for meeting minutes:** English meetings are now summarised by Liquid AI's
-  LFM2-2.6B-Transcript (1.6 GB, downloaded automatically the first time you write minutes). French
-  meetings, emails, Ask and the summary tools still use Gemma 4 E2B. If the download isn't possible,
-  minutes fall back to Gemma.
+## Unreleased
 
 ### Changed
 - Better minutes from messy transcripts: the AI reads a tidied copy (no "Yeah."/"Mm." lines, no

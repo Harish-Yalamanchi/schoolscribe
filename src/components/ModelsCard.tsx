@@ -33,7 +33,6 @@ export function ModelsCard() {
     try {
       if (id === "speech") await api.downloadModels();
       else if (id === "summary") await api.downloadSummaryModel();
-      else if (id === "minutes") await api.downloadMinutesModel();
       else await api.downloadSpeakerModel();
       toast.success("Model installed.");
     } catch (e) {
