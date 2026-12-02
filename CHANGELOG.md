@@ -8,8 +8,12 @@ All notable changes to SchoolScribe. Versions follow [semantic versioning](https
 - Better minutes from messy transcripts: the AI reads a tidied copy (no "Yeah."/"Mm." lines, no
   timestamps), is told the transcript is machine-made, treats your notes as the main source, and long
   meetings no longer leak "Part 3" labels into the minutes.
-- Clearer staff-meeting minutes: one bold point per agenda item, real decisions (who agreed to do what)
-  instead of "no formal decisions", and no stray title above the Overview.
+- Clearer minutes for every meeting type: each section says what belongs in it (one bold point per
+  agenda item, real decisions instead of "no formal decisions", who raised each concern, and so on).
+
+### Added
+- **Choose the writing model:** Qwen3.5 4B can be downloaded in Settings → AI models and chosen with
+  "Use for writing"; Gemma 4 E2B stays the default. Every summary now says which model wrote it.
 
 ## [0.6.0] — 2026-12-01
 

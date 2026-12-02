@@ -52,6 +52,7 @@ export function MeetingDetailView({
   const [confirming, setConfirming] = useState<null | "meeting" | "audio">(null);
   const [summary, setSummary] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
+  const [writtenBy, setWrittenBy] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("summary");
   const flashTimer = useRef<number | undefined>(undefined);
@@ -104,6 +105,22 @@ export function MeetingDetailView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus, meeting]);
   useEffect(() => () => window.clearTimeout(flashTimer.current), []);
+
+  // Which model wrote the summary (or "Edited by you"); refreshed whenever the summary changes.
+  useEffect(() => {
+    let alive = true;
+    if (!summary) {
+      setWrittenBy(null);
+      return;
+    }
+    api
+      .summaryWrittenBy(id)
+      .then((w) => alive && setWrittenBy(w))
+      .catch(() => alive && setWrittenBy(null));
+    return () => {
+      alive = false;
+    };
+  }, [id, summary]);
 
   const saveTitle = async () => {
     const t = title.trim();
@@ -294,6 +311,7 @@ export function MeetingDetailView({
                 onSummary={setSummary}
                 autoStart={autoSummarize && !summary && (segments.length > 0 || notes.trim() !== "")}
               />
+              {writtenBy && <p className="-mt-3 mb-5 px-1 text-xs text-muted">{writtenBy} · on this computer</p>}
             </div>
             {segments.length > 0 && (
               <FixNameCard

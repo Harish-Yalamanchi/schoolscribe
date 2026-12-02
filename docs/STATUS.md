@@ -57,6 +57,22 @@ Follow-ups = unanswered, to check, deferred; note: "You" = recorder, "Speaker 3"
 A title line before Overview is stripped. Real Gemma, messy sample, no notes: Decisions went from "none" to
 both real commitments, key points grouped per topic, no lost action items, speaker mix-up gone; with notes:
 similar quality to before plus grouping (one oddly worded decision). v1 and v2 tested on the way.
+**All 8 templates get section guidance (2 Dec):** shared Overview / bold-topic / Decisions wording reused
+where it fits, specific guidance elsewhere (parent: who raised each concern, school vs family steps;
+wellbeing: roles, neutral words; learning plan: one bold goal each; council: motions carried, moved and
+seconded); the "You"/"Speaker N" rule now applies to every template. Unit test: every section has guidance.
+Real Gemma: parent-teacher sample accurate (one task under the wrong person, reading levels left out).
+**Optional Qwen3.5 4B + model choice (2 Dec):** owner's choice. unsloth's GGUF of Qwen/Qwen3.5-4B (Apache 2.0,
+Q4_K_M 2,740,937,888 bytes, sha256 00fe7986…11a4) from huggingface.co/unsloth/Qwen3.5-4B-GGUF; engine supports
+the `qwen35` architecture. Prompt is our own ChatML with an empty <think> block (thinking off). Settings →
+AI models: Download, then "Use for writing" (badge "Used for writing"); the choice (settings.json
+`writingModel`, default gemma) drives minutes, emails, Ask and summary tools; falls back to Gemma if the chosen
+file is missing; general settings saves can't change it. Each summary shows "Written by Gemma 4 E2B /
+Qwen3.5 4B" or "Edited by you" (`summaries.model`, `summary_written_by`). Real comparison (same samples):
+Qwen better on the parent meeting (right person per task, who raised concerns), worse on the staff meeting
+(repeated topics, "Speaker 4" instead of names, turned an "I think" into a decision), ~2x slower (61-79 s vs
+32-38 s). Disk: the laptop ran out of space during the download; the 12 GB debug incremental build cache was
+removed (rebuilds itself). Tests: 112 Rust, 25 TS.
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):

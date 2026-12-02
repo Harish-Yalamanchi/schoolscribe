@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Download, FolderOpen, HardDrive, Trash2 } from "lucide-react";
+import { CheckCircle2, Download, FolderOpen, HardDrive, PenLine, Trash2 } from "lucide-react";
 import { api, events, type DownloadProgress, type ModelInfo } from "../api";
 import { Button, Card, ProgressBar } from "./ui";
 import { useToast } from "./Toast";
@@ -27,12 +27,23 @@ export function ModelsCard() {
     };
   }, []);
 
+  const useForWriting = async (m: ModelInfo) => {
+    try {
+      await api.setWritingModel(m.id === "qwen" ? "qwen" : "gemma");
+      toast.success(`${m.id === "qwen" ? "Qwen3.5 4B" : "Gemma 4 E2B"} now writes your minutes, emails and answers.`);
+      refresh();
+    } catch (e) {
+      toast.error(errorMessage(e, "Couldn't switch the writing model."));
+    }
+  };
+
   const download = async (id: string) => {
     setWorking(id);
     setProgress(null);
     try {
       if (id === "speech") await api.downloadModels();
       else if (id === "summary") await api.downloadSummaryModel();
+      else if (id === "qwen") await api.downloadQwenModel();
       else await api.downloadSpeakerModel();
       toast.success("Model installed.");
     } catch (e) {
@@ -88,9 +99,19 @@ export function ModelsCard() {
                 <div className="flex items-center gap-2">
                   {m.installed ? (
                     <>
-                      <span className="inline-flex items-center gap-1 text-sm font-medium text-primary">
-                        <CheckCircle2 className="size-4" aria-hidden />Installed
-                      </span>
+                      {m.writing && m.inUse ? (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-tint px-2 py-1 text-sm font-semibold text-primary">
+                          <PenLine className="size-4" aria-hidden />Used for writing
+                        </span>
+                      ) : m.writing ? (
+                        <Button onClick={() => useForWriting(m)} disabled={working !== null}>
+                          <PenLine className="size-4" aria-hidden />Use for writing
+                        </Button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-sm font-medium text-primary">
+                          <CheckCircle2 className="size-4" aria-hidden />Installed
+                        </span>
+                      )}
                       <Button variant="ghost" onClick={() => setConfirm(m.id)} disabled={working !== null} aria-label={`Remove ${m.name}`}>
                         <Trash2 className="size-4" aria-hidden />
                       </Button>

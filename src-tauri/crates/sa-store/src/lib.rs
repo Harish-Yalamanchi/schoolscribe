@@ -429,6 +429,14 @@ impl Store {
             .optional()?)
     }
 
+    /// The model recorded with the meeting's summary (a model file name, or "edited").
+    pub fn summary_model(&self, meeting_id: &str) -> anyhow::Result<Option<String>> {
+        Ok(self
+            .lock()
+            .query_row("SELECT model FROM summaries WHERE meeting_id = ?1", [meeting_id], |r| r.get(0))
+            .optional()?)
+    }
+
     pub fn summary(&self, meeting_id: &str) -> anyhow::Result<Option<String>> {
         Ok(self
             .lock()
@@ -716,6 +724,7 @@ mod tests {
         s.save_summary(&m.id, "## Overview\nOne", "gemma").unwrap();
         s.save_summary(&m.id, "## Overview\nTwo", "gemma").unwrap();
         assert_eq!(s.summary(&m.id).unwrap().as_deref(), Some("## Overview\nTwo"));
+        assert_eq!(s.summary_model(&m.id).unwrap().as_deref(), Some("gemma"));
         s.delete_meeting(&m.id).unwrap();
         assert_eq!(s.summary(&m.id).unwrap(), None);
     }

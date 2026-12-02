@@ -24,6 +24,8 @@ pub struct Settings {
     pub name_check_allow: Vec<String>,
     /// Offer to record when another app starts using the microphone.
     pub mic_activity_hints: bool,
+    /// Which model writes minutes, emails, answers and summary edits (Settings → AI models).
+    pub writing_model: sa_summary::WritingModel,
 }
 
 impl Default for Settings {
@@ -35,6 +37,7 @@ impl Default for Settings {
             keep_awake: true,
             name_check_allow: Vec::new(),
             mic_activity_hints: true,
+            writing_model: sa_summary::WritingModel::Gemma,
         }
     }
 }
@@ -119,5 +122,8 @@ mod tests {
         .unwrap();
         assert!(s.auto_summary);
         assert_eq!(s.text_size, 100);
+        assert_eq!(s.writing_model, sa_summary::WritingModel::Gemma, "files from before the model choice use Gemma");
+        let q: Settings = serde_json::from_str(r#"{"writingModel": "qwen"}"#).unwrap();
+        assert_eq!(q.writing_model, sa_summary::WritingModel::Qwen);
     }
 }
