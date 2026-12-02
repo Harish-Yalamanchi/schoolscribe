@@ -53,9 +53,10 @@
 
 1. Click **Download for Mac** above, then open the file when it has downloaded.
 2. Drag **SchoolScribe** into the **Applications** folder.
-3. Open SchoolScribe from Applications. The first time, your Mac may say it **can't be opened** or
-   **can't check it for malicious software**. Click **Done**, then go to **System Settings → Privacy &
-   Security**, scroll down, click **Open Anyway** and enter your Mac password. You only need to do this once.
+3. Open **SchoolScribe** from Applications. The first time, your Mac asks *"SchoolScribe is an app
+   downloaded from the internet. Are you sure you want to open it?"* — click **Open**.
+
+<sub>SchoolScribe for Mac is signed and checked by Apple, so it opens like any other app.</sub>
 
 ### The first time you open it
 
@@ -92,8 +93,8 @@ More detail: [Privacy & security](SECURITY.md).
 
 ## Need help?
 
-- **"Windows protected your PC" or "can't be opened" on a Mac?** That is normal for now — follow step 2
-  (Windows) or step 3 (Mac) above. We're working on removing these warnings.
+- **"Windows protected your PC"?** That is normal for now — follow step 2 above. (The Mac version
+  doesn't show this kind of warning.)
 - **The other people on a call aren't being transcribed?** Make sure **Include call audio** is ticked on
   the Record page.
 - **Something else?** Ask the person who shared SchoolScribe with you.

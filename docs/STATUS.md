@@ -30,6 +30,13 @@ and replaced the .dmg on the v0.6.0 release. Checked by decompressing both .dmg 
 missing in the old one, present in the new one. Optional Developer ID signing + notarisation is wired
 into the workflow (six GitHub secrets, `docs/MAC-SIGNING.md`); none set yet. README rewritten for
 non-technical staff (download buttons, simple steps, technical details folded).
+**Mac app signed + notarised (2 Dec):** Developer ID Application: Harish Yalamanchi (2XPM45SJN5), cert
+valid to 31 Dec 2027, made on Windows with openssl (key + CSR in `%USERPROFILE%\schoolscribe-signing`,
+not in git). Run 46775895502: "Notarizing Finished with status Accepted", ticket stapled; .dmg replaced
+on the v0.6.0 release (17,097,408 bytes; contains the Developer ID signature and mic entitlement). Fixes
+on the way: p12 password had a hidden CR from Windows openssl (regenerated as 32 hex chars, 3DES p12),
+workflow strips CR/LF from secrets and pre-checks the cert with `security import`; APPLE_ID first held the
+wrong value. No secret values in any build log (checked). Not yet opened on a real Mac.
 
 ## v0.5.0 (1 Dec) — transcript quality, notes, Ask — built, installer made
 Branch `v0.4-safety-features`, nothing committed yet. Installer (owner approved the build):
