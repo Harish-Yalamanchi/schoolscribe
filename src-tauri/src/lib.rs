@@ -230,8 +230,6 @@ pub fn run() {
             commands::rename_speaker,
             commands::cancel_summary_model_download,
             commands::save_notes,
-            commands::download_qwen_model,
-            commands::set_writing_model,
             commands::summary_written_by,
             commands::ask_meetings,
         ])

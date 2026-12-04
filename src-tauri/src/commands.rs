@@ -360,7 +360,7 @@ pub struct SummaryStatus {
 
 #[tauri::command]
 pub fn summary_status(state: State<'_, AppState>) -> SummaryStatus {
-    let p = writing_model(&state).path(&state.app_data);
+    let p = sa_summary::model_path(&state.app_data);
     SummaryStatus {
         installed: p.is_file(),
         model_path: p.to_string_lossy().into_owned(),
@@ -404,8 +404,7 @@ async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<
         if transcript.trim().is_empty() && notes.as_deref().is_none_or(|n| n.trim().is_empty()) {
             return Err("This meeting has no transcript or notes to summarise.".into());
         }
-        let chosen = writing_model(state);
-        let model_path = chosen.path(&state.app_data);
+        let model_path = sa_summary::model_path(&state.app_data);
         let progress_app = app.clone();
         let cancel = std::sync::Arc::clone(&state.cancel_summary);
         let markdown = blocking(move || {
@@ -421,7 +420,7 @@ async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<
             out
         })
         .await?;
-        state.store.save_summary(id, &markdown, chosen.file()).map_err(err)?;
+        state.store.save_summary(id, &markdown, sa_summary::MODEL_FILE).map_err(err)?;
         Ok(markdown)
     }
 }
@@ -478,47 +477,6 @@ pub async fn download_summary_model(app: AppHandle, state: State<'_, AppState>) 
     .await;
     state.summary_model_downloading.store(false, Ordering::SeqCst);
     result.map_err(err)
-}
-
-/// The model that writes: the one chosen in Settings, or Gemma if the chosen one isn't installed.
-pub fn writing_model(state: &AppState) -> sa_summary::WritingModel {
-    let chosen = state.settings.lock().unwrap().writing_model;
-    if chosen != sa_summary::WritingModel::Gemma && !chosen.path(&state.app_data).is_file() {
-        return sa_summary::WritingModel::Gemma;
-    }
-    chosen
-}
-
-/// Downloads Qwen3.5 4B (Settings → AI models).
-#[tauri::command]
-pub async fn download_qwen_model(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    if state.summary_model_downloading.swap(true, Ordering::SeqCst) {
-        return Err("A model is already downloading.".into());
-    }
-    state.cancel_summary_download.store(false, Ordering::SeqCst);
-    let progress_app = app.clone();
-    let result = sa_summary::download::download(&state.app_data, &sa_summary::download::QWEN, &state.cancel_summary_download, move |p| {
-        let _ = progress_app.emit("summary-model-progress", p);
-    })
-    .await;
-    state.summary_model_downloading.store(false, Ordering::SeqCst);
-    result.map_err(err)
-}
-
-/// Chooses the model that writes minutes, emails, answers and summary edits.
-#[tauri::command(async)]
-pub fn set_writing_model(state: State<'_, AppState>, model: sa_summary::WritingModel) -> Result<crate::settings::Settings, String> {
-    if state.summarizing.load(Ordering::SeqCst) {
-        return Err("Wait until the current writing job has finished.".into());
-    }
-    if !model.path(&state.app_data).is_file() {
-        return Err(format!("Download {} first.", model.display()));
-    }
-    let mut s = state.settings.lock().unwrap().clone();
-    s.writing_model = model;
-    crate::settings::save(&state.app_data, &s).map_err(err)?;
-    *state.settings.lock().unwrap() = s.clone();
-    Ok(s)
 }
 
 /// "Written by Gemma 4 E2B" / "Edited by you" for a meeting's summary (None if there is no summary).
@@ -622,10 +580,7 @@ pub fn get_settings(state: State<'_, AppState>) -> crate::settings::Settings {
 
 #[tauri::command(async)]
 pub fn save_settings(state: State<'_, AppState>, settings: crate::settings::Settings) -> Result<crate::settings::Settings, String> {
-    let mut s = settings.validated();
-    // The writing model is changed only by set_writing_model (Settings → AI models), so a page holding
-    // an older copy of the settings can't switch it back.
-    s.writing_model = state.settings.lock().unwrap().writing_model;
+    let s = settings.validated();
     crate::settings::save(&state.app_data, &s).map_err(err)?;
     *state.settings.lock().unwrap() = s.clone();
     Ok(s)
@@ -646,10 +601,8 @@ pub struct ModelInfo {
     size_bytes: u64,
     installed: bool,
     location: String,
-    /// Can write minutes / emails / answers (Gemma, Qwen).
-    writing: bool,
-    /// This is the model that does the writing now.
-    in_use: bool,
+    /// Needed before the app can be used (downloaded on first start).
+    required: bool,
 }
 
 fn dir_size(p: &std::path::Path) -> u64 {
@@ -664,9 +617,7 @@ pub fn models_overview(state: State<'_, AppState>) -> Vec<ModelInfo> {
     let speech = models::status(app);
     let speech_dir = models::models_dir(app).join("parakeet-tdt-0.6b-v3-int8");
     let summary = sa_summary::model_path(app);
-    let qwen = sa_summary::WritingModel::Qwen.path(app);
     let speaker = sa_stt::speakers::speaker_model_path(app);
-    let in_use = writing_model(&state);
     vec![
         ModelInfo {
             id: "speech",
@@ -677,32 +628,18 @@ pub fn models_overview(state: State<'_, AppState>) -> Vec<ModelInfo> {
             size_bytes: if speech.installed { dir_size(&speech_dir) + 643_854 } else { speech.download_bytes },
             installed: speech.installed,
             location: speech.models_dir,
-            writing: false,
-            in_use: false,
+            required: true,
         },
         ModelInfo {
             id: "summary",
             name: "Writing — Google Gemma 4 E2B instruct (Q4_K_M)",
-            purpose: "Writes the minutes, email drafts and Ask answers, and does Shorten / More formal / Fix clarity. The default. Loaded only while writing, then freed.",
+            purpose: "Writes the minutes, email drafts and Ask answers, and does Shorten / More formal / Fix clarity. Loaded only while writing, then freed.",
             licence: "Apache 2.0 (Google)",
             source: "SchoolScribe's GitHub release (two parts)",
             size_bytes: sa_summary::download::TOTAL_BYTES,
             installed: summary.is_file(),
             location: summary.to_string_lossy().into_owned(),
-            writing: true,
-            in_use: in_use == sa_summary::WritingModel::Gemma,
-        },
-        ModelInfo {
-            id: "qwen",
-            name: "Writing — Qwen3.5 4B (Q4_K_M)",
-            purpose: "Optional alternative to Gemma for the same writing jobs. Slightly larger. Choose \"Use for writing\" to switch; you can switch back at any time.",
-            licence: "Apache 2.0 (Qwen team, Alibaba Cloud)",
-            source: "Hugging Face (unsloth's GGUF of Qwen3.5-4B)",
-            size_bytes: sa_summary::download::QWEN.total,
-            installed: qwen.is_file(),
-            location: qwen.to_string_lossy().into_owned(),
-            writing: true,
-            in_use: in_use == sa_summary::WritingModel::Qwen,
+            required: true,
         },
         ModelInfo {
             id: "speaker",
@@ -713,8 +650,7 @@ pub fn models_overview(state: State<'_, AppState>) -> Vec<ModelInfo> {
             size_bytes: sa_stt::speakers::SPEAKER_MODEL_BYTES,
             installed: speaker.is_file(),
             location: speaker.to_string_lossy().into_owned(),
-            writing: false,
-            in_use: false,
+            required: false,
         },
     ]
 }
@@ -732,17 +668,6 @@ pub fn remove_model(state: State<'_, AppState>, id: String) -> Result<(), String
                 .and_then(|_| std::fs::remove_file(dir.join("silero_vad.onnx")))
         }
         "summary" => std::fs::remove_file(sa_summary::model_path(app)),
-        "qwen" => {
-            let mut s = state.settings.lock().unwrap();
-            if s.writing_model == sa_summary::WritingModel::Qwen {
-                s.writing_model = sa_summary::WritingModel::Gemma;
-                if let Err(e) = crate::settings::save(&state.app_data, &s) {
-                    log::warn!("could not save settings: {e:#}");
-                }
-            }
-            drop(s);
-            std::fs::remove_file(sa_summary::WritingModel::Qwen.path(app))
-        }
         "speaker" => std::fs::remove_file(sa_stt::speakers::speaker_model_path(app)),
         _ => return Err("Unknown model.".into()),
     };
@@ -843,7 +768,7 @@ async fn with_model_for<T: Send + 'static>(
                 ));
             }
         }
-        let model_path = writing_model(state).path(&state.app_data);
+        let model_path = sa_summary::model_path(&state.app_data);
         let cancel = Arc::clone(&state.cancel_summary);
         blocking(move || {
             let _low = crate::guard::BackgroundPriority::new();

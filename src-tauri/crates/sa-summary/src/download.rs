@@ -3,7 +3,6 @@
 //! - Gemma 4 E2B (default writing model) comes from the owner's GitHub release.
 //!   GitHub release assets are limited to 2 GiB, so the 3.1 GB GGUF is stored as two parts that are
 //!   appended in order.
-//! - Qwen3.5-4B (optional writing model) comes from Hugging Face (unsloth's GGUF of Qwen's model).
 //!
 //! Everything goes into `<file>.installing`; only after the total size and the SHA-256 match is it
 //! renamed to the real name, so a half-finished file never looks installed. A dropped connection
@@ -19,10 +18,9 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 
-use crate::{MODEL_FILE, QWEN_MODEL_FILE};
+use crate::MODEL_FILE;
 
 pub const BASE_URL: &str = "https://github.com/Harish-Yalamanchi/CJC_Meeting/releases/download/models-v1";
-pub const QWEN_BASE_URL: &str = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main";
 const ATTEMPTS: u32 = 4;
 
 /// One downloadable model: where its parts live and what the finished file must be.
@@ -44,15 +42,6 @@ pub const GEMMA: ModelSpec = ModelSpec {
     total: 3_106_738_272,
     sha256: "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
     label: "summary model",
-};
-
-pub const QWEN: ModelSpec = ModelSpec {
-    file: QWEN_MODEL_FILE,
-    base_url: QWEN_BASE_URL,
-    parts: &[("", 2_740_937_888)],
-    total: 2_740_937_888,
-    sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
-    label: "Qwen writing model",
 };
 
 /// Size of the Gemma download (kept for the UI).
@@ -238,19 +227,14 @@ mod tests {
         assert_eq!(resume_point(parts, 1_600_000_010), Some((1, 10)));
         assert_eq!(resume_point(parts, GEMMA.total), None);
         // Single-file model.
-        assert_eq!(resume_point(QWEN.parts, 5), Some((0, 5)));
-        assert_eq!(resume_point(QWEN.parts, QWEN.total), None);
+        let single: &[(&str, u64)] = &[("", 100)];
+        assert_eq!(resume_point(single, 5), Some((0, 5)));
+        assert_eq!(resume_point(single, 100), None);
     }
 
     #[test]
     fn specs_add_up() {
-        for s in [&GEMMA, &QWEN] {
-            assert_eq!(s.parts.iter().map(|p| p.1).sum::<u64>(), s.total, "{}", s.file);
-            assert_eq!(s.sha256.len(), 64);
-        }
-        assert_eq!(
-            format!("{}/{}{}", QWEN.base_url, QWEN.file, QWEN.parts[0].0),
-            "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"
-        );
+        assert_eq!(GEMMA.parts.iter().map(|p| p.1).sum::<u64>(), GEMMA.total);
+        assert_eq!(GEMMA.sha256.len(), 64);
     }
 }

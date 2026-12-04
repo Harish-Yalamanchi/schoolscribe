@@ -121,11 +121,7 @@ export interface Settings {
   nameCheckAllow: string[];
   /** Offer to record when another app starts using the microphone. */
   micActivityHints: boolean;
-  /** Which model writes minutes, emails, answers and summary edits. */
-  writingModel: WritingModel;
 }
-
-export type WritingModel = "gemma" | "qwen";
 
 /** Meetings (rows + audio) are deleted automatically this many days after they were recorded. */
 export const RETENTION_DAYS = 21;
@@ -167,10 +163,8 @@ export interface ModelInfo {
   sizeBytes: number;
   installed: boolean;
   location: string;
-  /** Can write minutes, emails and answers (Gemma, Qwen). */
-  writing: boolean;
-  /** The model that does the writing now. */
-  inUse: boolean;
+  /** Needed before the app can be used (downloaded on first start). */
+  required: boolean;
 }
 
 export interface Template {
@@ -217,10 +211,6 @@ export const api = {
   summarizeMeeting: (id: string) => invoke<string>("summarize_meeting", { id }),
   cancelSummary: () => invoke<void>("cancel_summary"),
   downloadSummaryModel: () => invoke<void>("download_summary_model"),
-  /** Qwen3.5 4B, the optional writing model (2.7 GB). */
-  downloadQwenModel: () => invoke<void>("download_qwen_model"),
-  /** Chooses the model that writes minutes, emails, answers and summary edits. */
-  setWritingModel: (model: WritingModel) => invoke<Settings>("set_writing_model", { model }),
   /** "Written by Gemma 4 E2B" / "Edited by you", or null if the meeting has no summary. */
   summaryWrittenBy: (id: string) => invoke<string | null>("summary_written_by", { id }),
   cancelSummaryModelDownload: () => invoke<void>("cancel_summary_model_download"),

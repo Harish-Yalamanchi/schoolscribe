@@ -42,52 +42,18 @@ pub fn model_path(app_data: &Path) -> PathBuf {
     app_data.join("models").join("summary").join(MODEL_FILE)
 }
 
-pub const QWEN_MODEL_FILE: &str = "Qwen3.5-4B-Q4_K_M.gguf";
+/// Shown to people: "Written by Gemma 4 E2B".
+pub const MODEL_DISPLAY: &str = "Gemma 4 E2B";
 
-/// The models that can do SchoolScribe's writing (minutes, emails, Ask, summary tools). Chosen in
-/// Settings; Gemma is the default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WritingModel {
-    #[default]
-    Gemma,
-    Qwen,
-}
-
-impl WritingModel {
-    pub fn file(self) -> &'static str {
-        match self {
-            WritingModel::Gemma => MODEL_FILE,
-            WritingModel::Qwen => QWEN_MODEL_FILE,
-        }
-    }
-
-    pub fn path(self, app_data: &Path) -> PathBuf {
-        app_data.join("models").join("summary").join(self.file())
-    }
-
-    /// Short name shown to people ("Written by Gemma 4 E2B").
-    pub fn display(self) -> &'static str {
-        match self {
-            WritingModel::Gemma => "Gemma 4 E2B",
-            WritingModel::Qwen => "Qwen3.5 4B",
-        }
-    }
-
-    pub fn download_spec(self) -> &'static download::ModelSpec {
-        match self {
-            WritingModel::Gemma => &download::GEMMA,
-            WritingModel::Qwen => &download::QWEN,
-        }
-    }
-}
+/// Summaries written by an earlier version with the optional Qwen model keep their label.
+const OLD_QWEN_FILE: &str = "Qwen3.5-4B-Q4_K_M.gguf";
 
 /// What to show for the model stored with a summary: a model file name, or "edited".
 pub fn written_by(stored: &str) -> String {
     match stored {
         "edited" => "Edited by you".to_string(),
-        f if f == MODEL_FILE => format!("Written by {}", WritingModel::Gemma.display()),
-        f if f == QWEN_MODEL_FILE => format!("Written by {}", WritingModel::Qwen.display()),
+        f if f == MODEL_FILE => format!("Written by {MODEL_DISPLAY}"),
+        f if f == OLD_QWEN_FILE => "Written by Qwen3.5 4B".to_string(),
         other => format!("Written by {other}"),
     }
 }
@@ -117,7 +83,6 @@ fn backend() -> anyhow::Result<&'static LlamaBackend> {
 pub struct Summarizer {
     model: LlamaModel,
     threads: i32,
-    kind: WritingModel,
 }
 
 impl Summarizer {
@@ -127,14 +92,7 @@ impl Summarizer {
         }
         let model = LlamaModel::load_from_file(backend()?, model_path, &LlamaModelParams::default())
             .context("The summary model file is missing or damaged")?;
-        let name = model_path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        let kind = if name.starts_with("Qwen") { WritingModel::Qwen } else { WritingModel::Gemma };
-        Ok(Self { model, threads: threads.clamp(1, 4), kind })
-    }
-
-    /// Which model this is.
-    pub fn kind(&self) -> WritingModel {
-        self.kind
+        Ok(Self { model, threads: threads.clamp(1, 4) })
     }
 
     /// Markdown summary from the transcript plus the teacher's own notes (if any). Blocking;
@@ -192,11 +150,6 @@ impl Summarizer {
     /// llama.cpp's built-in (non-Jinja) template formatter doesn't know Gemma 4's markers, so fall
     /// back to Gemma 4's documented turn format (`<|turn>role\n…<turn|>`) when it fails.
     fn format_prompt(&self, user_text: &str) -> anyhow::Result<String> {
-        if self.kind == WritingModel::Qwen {
-            // Our own ChatML with an empty thinking block, exactly what Qwen's template produces with
-            // thinking switched off: it answers straight away instead of reasoning at length first.
-            return Ok(qwen_prompt(user_text));
-        }
         let templated = self.model.chat_template(None).ok().and_then(|t| {
             let msg = LlamaChatMessage::new("user".into(), user_text.into()).ok()?;
             self.model.apply_chat_template(&t, &[msg], true).ok()
@@ -398,11 +351,6 @@ fn from_first_section(markdown: &str, template: Option<&str>) -> String {
     }
 }
 
-/// Qwen3.5 chat format with thinking off (an empty <think> block after the assistant turn starts).
-fn qwen_prompt(user_text: &str) -> String {
-    format!("<|im_start|>user\n{user_text}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
-}
-
 fn gemma4_prompt(user_text: &str) -> String {
     format!("<bos><|turn>user\n{user_text}<turn|>\n<|turn>model\n")
 }
@@ -503,16 +451,10 @@ mod tests {
     }
 
     #[test]
-    fn writing_models_and_written_by() {
+    fn written_by_labels() {
         assert_eq!(written_by(MODEL_FILE), "Written by Gemma 4 E2B");
-        assert_eq!(written_by(QWEN_MODEL_FILE), "Written by Qwen3.5 4B");
+        assert_eq!(written_by(OLD_QWEN_FILE), "Written by Qwen3.5 4B");
         assert_eq!(written_by("edited"), "Edited by you");
-        assert_eq!(WritingModel::default(), WritingModel::Gemma);
-        assert_eq!(WritingModel::Qwen.download_spec().file, QWEN_MODEL_FILE);
-        assert!(WritingModel::Qwen.path(Path::new("C:/data")).ends_with("models/summary/Qwen3.5-4B-Q4_K_M.gguf"));
-        // Thinking off: the assistant turn starts with an empty think block.
-        assert!(qwen_prompt("Hi").ends_with("<|im_start|>assistant\n<think>\n\n</think>\n\n"));
-        assert!(qwen_prompt("Hi").starts_with("<|im_start|>user\nHi<|im_end|>"));
     }
 
     #[test]
