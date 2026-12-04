@@ -16,9 +16,9 @@ pub struct Speed {
 }
 
 impl Default for Speed {
-    /// Cautious first guess for Gemma 4 E2B on a laptop CPU with 4 threads.
+    /// Gemma 4 E2B on a school laptop CPU, 4 threads (measured 4 Dec 2026: ~52 read, ~11 write), rounded down.
     fn default() -> Self {
-        Self { read_tps: 40.0, write_tps: 8.0, chars_per_token: 4.0 }
+        Self { read_tps: 45.0, write_tps: 10.0, chars_per_token: 3.9 }
     }
 }
 

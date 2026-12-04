@@ -45,7 +45,7 @@ const _: () = assert!(FINAL_INPUT_TOKENS + MAX_NEW_TOKENS + 200 <= N_CTX_MAX);
 /// Lower temperature for the final minutes: steadier, closer to the material.
 const MINUTES_TEMPERATURE: f32 = 0.2;
 /// Transcript tokens read in one pass (most 1–2 hour meetings); longer ones are chunked.
-pub(crate) const SINGLE_PASS_TOKENS: usize = 12_500;
+pub(crate) const SINGLE_PASS_TOKENS: usize = 13_400;
 pub(crate) const CHUNK_TOKENS: usize = 3500;
 pub(crate) const NOTES_MAX_TOKENS: usize = 300; // 8 tagged bullets
 /// The teacher's typed notes sent with the final pass (longer notes are cut, with a marker).
