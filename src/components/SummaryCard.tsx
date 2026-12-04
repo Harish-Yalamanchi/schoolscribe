@@ -36,7 +36,19 @@ export function SummaryMarkdown({ markdown }: { markdown: string }) {
     }
     flush();
     const heading = line.match(/^#{1,4}\s+(.*)$/);
-    if (heading) {
+    const notice = line.match(/^>\s*(.*)$/);
+    if (notice) {
+      // "This summary was cut short" (or another quoted note): a warning, not part of the minutes.
+      blocks.push(
+        <p
+          key={blocks.length}
+          role="note"
+          className="mb-3 rounded-md bg-[#FFEDD5] px-3 py-2 text-sm text-[#9A3412] dark:bg-[#3B2412] dark:text-[#FED7AA]"
+        >
+          {renderInline(notice[1])}
+        </p>,
+      );
+    } else if (heading) {
       blocks.push(<h3 key={blocks.length} className="mb-1.5 mt-4 text-sm font-semibold first:mt-0">{heading[1]}</h3>);
     } else {
       blocks.push(<p key={blocks.length} className="mb-3">{renderInline(line)}</p>);

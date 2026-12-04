@@ -33,7 +33,7 @@ const OVERVIEW: &str = "2–3 sentences: what the meeting covered and its main o
 
 /// One bold topic per item with its details: small models otherwise list scattered facts.
 const TOPICS: &str = "one bullet per agenda item or topic, starting with the topic in **bold**, then its important details in \
-one or two sentences: keep days, dates, times, numbers and names";
+one or two sentences: keep days, dates, times, numbers and names. At most 10 topics; merge related facts";
 
 pub static TEMPLATES: &[Template] = &[
     Template {

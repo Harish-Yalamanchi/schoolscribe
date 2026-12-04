@@ -333,11 +333,11 @@ mod tests {
 
     fn turns() -> Vec<Source> {
         let lines = [
-            Line { speaker: Some("You"), text: "Next, the athletics carnival on the 21st." },
-            Line { speaker: Some("Speaker 3"), text: "The bus is booked. We still need parent helpers, maybe six." },
-            Line { speaker: Some("You"), text: "Great, Eleanor, can you do that this week?" },
-            Line { speaker: Some("Speaker 2"), text: "Yep, this week." },
-            Line { speaker: Some("Speaker 3"), text: "The equity budget should cover the CRT, I think." },
+            Line { start_ms: None, speaker: Some("You"), text: "Next, the athletics carnival on the 21st." },
+            Line { start_ms: None, speaker: Some("Speaker 3"), text: "The bus is booked. We still need parent helpers, maybe six." },
+            Line { start_ms: None, speaker: Some("You"), text: "Great, Eleanor, can you do that this week?" },
+            Line { start_ms: None, speaker: Some("Speaker 2"), text: "Yep, this week." },
+            Line { start_ms: None, speaker: Some("Speaker 3"), text: "The equity budget should cover the CRT, I think." },
         ];
         number_turns(&lines)
     }
