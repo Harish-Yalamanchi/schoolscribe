@@ -732,6 +732,8 @@ plain"), vec![(Some(65_000), Some("You"), "hi"), (None, None, "plain")]);
             .summarize(&std::env::var("SA_TITLE").unwrap_or("Staff meeting".into()), &text, notes.as_deref(), std::env::var("SA_TEMPLATE").ok().as_deref(), &AtomicBool::new(false), &mut |p| println!("{p:?}"))
             .unwrap();
         println!("--- {:.1}s\n{out}", t.elapsed().as_secs_f32());
+        println!("measured speed: {:?}", s.measured_speed());
+        println!("estimate (default speed): {:?}", estimate::plan(text.len(), notes.as_deref().map_or(0, str::len), estimate::Speed::default()));
         assert!(out.contains("## Overview"));
     }
 }
