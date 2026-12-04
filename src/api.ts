@@ -173,7 +173,65 @@ export interface Template {
   description: string;
 }
 
+export type SetupStepId = "speech" | "writing";
+
+export interface SetupStep {
+  id: SetupStepId;
+  name: string;
+  sizeBytes: number;
+  /** Still to download (less than sizeBytes when a partial download resumes). */
+  remainingBytes: number;
+  installed: boolean;
+}
+
+/** First-start setup: are the required models (speech, writing) on this computer? */
+export interface SetupStatus {
+  ready: boolean;
+  /** Both required steps in download order, installed ones included. */
+  steps: SetupStep[];
+  bytesNeeded: number;
+  /** Free space the download needs (incl. unpacking and a 500 MB margin). */
+  diskNeeded: number;
+  /** Free space on the app-data drive, or null if unknown. */
+  freeBytes: number | null;
+  enoughSpace: boolean;
+  /** How much to free up (0 when there is enough). */
+  shortfallBytes: number;
+  /** A setup download is running right now. */
+  running: boolean;
+}
+
+export interface SetupProgress {
+  step: SetupStepId;
+  phase: "downloading" | "unpacking" | "checking" | "done";
+  stepIndex: number;
+  stepCount: number;
+  stepDone: number;
+  stepTotal: number;
+  overallDone: number;
+  overallTotal: number;
+  /** Smoothed speed, or null until it can be measured. */
+  bytesPerSec: number | null;
+  secondsLeft: number | null;
+}
+
+/** A downloaded, signature-checked update waiting for "Restart now". */
+export interface UpdateInfo {
+  version: string;
+  /** Short plain-text release notes (may be empty). */
+  notes: string;
+}
+
+export interface UpdateStatus {
+  currentVersion: string;
+  ready: UpdateInfo | null;
+}
+
 export const api = {
+  /** The running version and any verified update waiting to be installed. */
+  updateStatus: () => invoke<UpdateStatus>("update_status"),
+  /** Installs the waiting update and restarts. Refused while recording or writing a summary. */
+  updateInstall: () => invoke<void>("update_install"),
   listTemplates: () => invoke<Template[]>("list_templates"),
   setMeetingTemplate: (id: string, template: string) => invoke<void>("set_meeting_template", { id, template }),
   modelsOverview: () => invoke<ModelInfo[]>("models_overview"),
@@ -245,6 +303,10 @@ export const api = {
   /** Returns the transcript as text (for "Copy"). */
   meetingText: (id: string) => invoke<string>("meeting_text", { id }),
   openRecordingsFolder: () => invoke<void>("open_recordings_folder"),
+  /** Which required models are missing, and whether there is room to download them. */
+  setupStatus: () => invoke<SetupStatus>("setup_status"),
+  /** Downloads the missing required models (speech, then writing); progress via events.onSetupProgress. */
+  runSetup: () => invoke<void>("run_setup"),
 };
 
 export const events = {
@@ -267,4 +329,8 @@ export const events = {
   onMicHint: (cb: (h: MicHint) => void): Promise<UnlistenFn> => listen<MicHint>("mic-hint", (e) => cb(e.payload)),
   /** Automatic deletion removed meetings. */
   onMeetingsChanged: (cb: () => void): Promise<UnlistenFn> => listen("meetings-changed", () => cb()),
+  /** A newer version was downloaded and verified in the background. */
+  onUpdateReady: (cb: (u: UpdateInfo) => void): Promise<UnlistenFn> => listen<UpdateInfo>("update-ready", (e) => cb(e.payload)),
+  onSetupProgress: (cb: (p: SetupProgress) => void): Promise<UnlistenFn> =>
+    listen<SetupProgress>("setup-progress", (e) => cb(e.payload)),
 };

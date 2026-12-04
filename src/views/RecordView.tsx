@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Mic, Pause, Play, Square, X, TriangleAlert } from "lucide-react";
 import { api, type DeviceInfo, type Template } from "../api";
 import { Button, Card, Meter, PageTitle } from "../components/ui";
-import { ModelDownloadCard } from "../components/ModelDownloadCard";
 import { formatStamp } from "../lib/format";
 import { useModels } from "../lib/models";
 import { useRecording } from "../lib/recording";
@@ -123,10 +122,16 @@ export function RecordView({
       );
     }
     if (!models.status.installed) {
+      // Normally impossible: the setup screen installs it before the app opens.
       return (
         <div>
           <PageTitle>Record</PageTitle>
-          <ModelDownloadCard models={models} />
+          <Card>
+            <p className="text-sm">
+              The speech model is missing, so recording isn't possible right now. Close and reopen SchoolScribe to
+              download it again.
+            </p>
+          </Card>
         </div>
       );
     }

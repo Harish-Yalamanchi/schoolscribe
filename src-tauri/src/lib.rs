@@ -9,6 +9,8 @@ mod privacy_check;
 mod retention;
 mod settings;
 mod session;
+mod setup;
+mod updater;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -141,6 +143,8 @@ pub fn run() {
         )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::UpdaterState::default())
         .setup(|app| {
             let app_data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&app_data)?;
@@ -164,6 +168,7 @@ pub fn run() {
             });
             spawn_retention(app.handle().clone());
             spawn_mic_watch(app.handle().clone());
+            updater::spawn(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -232,6 +237,10 @@ pub fn run() {
             commands::save_notes,
             commands::summary_written_by,
             commands::ask_meetings,
+            setup::setup_status,
+            setup::run_setup,
+            updater::update_status,
+            updater::update_install,
         ])
         .run(tauri::generate_context!())
         .expect("error while running SchoolScribe");

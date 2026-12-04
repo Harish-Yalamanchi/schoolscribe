@@ -2,7 +2,22 @@
 
 All notable changes to SchoolScribe. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased
+## [0.7.0] — Unreleased
+
+### Added
+- **Automatic, signed updates:** SchoolScribe checks GitHub once a day, downloads a new version in the
+  background and shows "SchoolScribe x.y.z is ready. Restart now · Later". Nothing installs until you
+  click, and never while recording or writing minutes. Every update is checked against the
+  maintainer's signing key (and the version it was signed for); unsigned or altered updates are
+  refused. Settings shows the current version.
+- **Required first-start setup:** the speech and writing models are downloaded on a setup screen before
+  first use, with progress, time left and a disk-space check.
+- **Direct downloads:** the README buttons always point at the latest installer
+  (`SchoolScribe-Windows-setup.exe`, `SchoolScribe-Mac.dmg`).
+
+### Removed
+- The optional Qwen3.5 4B writing model. Gemma 4 E2B writes all minutes, emails and answers; required
+  models can no longer be removed in Settings.
 
 ### Changed
 - Better minutes from messy transcripts: the AI reads a tidied copy (no "Yeah."/"Mm." lines, no
@@ -10,10 +25,7 @@ All notable changes to SchoolScribe. Versions follow [semantic versioning](https
   meetings no longer leak "Part 3" labels into the minutes.
 - Clearer minutes for every meeting type: each section says what belongs in it (one bold point per
   agenda item, real decisions instead of "no formal decisions", who raised each concern, and so on).
-
-### Added
-- **Choose the writing model:** Qwen3.5 4B can be downloaded in Settings → AI models and chosen with
-  "Use for writing"; Gemma 4 E2B stays the default. Every summary now says which model wrote it.
+- Every summary says which model wrote it (or "Edited by you").
 
 ## [0.6.0] — 2026-12-01
 

@@ -64,6 +64,12 @@ fn installing_path(app_data: &Path, spec: &ModelSpec) -> PathBuf {
     target_path(app_data, spec).with_file_name(format!("{}.installing", spec.file))
 }
 
+/// Bytes of `spec` already downloaded into its `.installing` file (0 if none; capped at the total).
+/// Lets first-start setup show how much is still to download when it resumes.
+pub fn partial_bytes(app_data: &Path, spec: &ModelSpec) -> u64 {
+    std::fs::metadata(installing_path(app_data, spec)).map(|m| m.len().min(spec.total)).unwrap_or(0)
+}
+
 /// Which part, and how far into it, a partial file of `len` bytes has reached.
 fn resume_point(parts: &[(&str, u64)], len: u64) -> Option<(usize, u64)> {
     let mut start = 0;
@@ -230,6 +236,18 @@ mod tests {
         let single: &[(&str, u64)] = &[("", 100)];
         assert_eq!(resume_point(single, 5), Some((0, 5)));
         assert_eq!(resume_point(single, 100), None);
+    }
+
+    #[test]
+    fn partial_bytes_reads_installing_file() {
+        let dir = std::env::temp_dir().join(format!("sa-summary-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(partial_bytes(&dir, &GEMMA), 0);
+        let p = installing_path(&dir, &GEMMA);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, vec![0u8; 1234]).unwrap();
+        assert_eq!(partial_bytes(&dir, &GEMMA), 1234);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

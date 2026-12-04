@@ -17,6 +17,8 @@ CC-BY-4.0 requires attribution: the models above are used under https://creative
 | Library | Licence |
 |---|---|
 | Tauri 2 | MIT / Apache 2.0 |
+| tauri-plugin-updater (signed automatic updates) | MIT / Apache 2.0 |
+| minisign-verify (update signature checks) | MIT |
 | sherpa-onnx (and the bundled ONNX Runtime) | Apache 2.0 (sherpa-onnx), MIT (ONNX Runtime) |
 | llama.cpp via llama-cpp-2 | MIT |
 | cpal, rubato, hound | Apache 2.0 / MIT |

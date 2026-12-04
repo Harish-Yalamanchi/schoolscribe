@@ -1,6 +1,6 @@
 [package]
 name = "schoolscribe"
-version = "0.6.4"
+version = "0.7.0"
 description = "SchoolScribe - private, on-device meeting notes"
 authors = ["SchoolScribe contributors"]
 license = "MIT"
@@ -33,6 +33,8 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-log = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

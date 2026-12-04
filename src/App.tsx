@@ -4,6 +4,8 @@ import { AskPanel } from "./components/AskPanel";
 import { PageTitle } from "./components/ui";
 import { RecordingBar } from "./components/RecordingBar";
 import { MicHintBanner } from "./components/MicHintBanner";
+import { UpdateBanner } from "./components/UpdateBanner";
+import { SetupGate } from "./components/SetupScreen";
 import { Sidebar, type View } from "./components/Sidebar";
 import { ToastProvider, useToast } from "./components/Toast";
 import { RecordingProvider, useRecording } from "./lib/recording";
@@ -61,6 +63,7 @@ function Shell() {
             setWantNotice(true);
           }}
         />
+        <UpdateBanner />
         <main className="min-h-0 flex-1 overflow-y-auto p-6">
           {view === "record" && (
             <RecordView onStop={handleStop} wantNotice={wantNotice} onNoticeHandled={() => setWantNotice(false)} />
@@ -101,7 +104,10 @@ export default function App() {
     <ToastProvider>
       <SettingsProvider>
         <RecordingProvider>
-          <Shell />
+          {/* Required models first: the app shell appears only once they are installed. */}
+          <SetupGate>
+            <Shell />
+          </SetupGate>
         </RecordingProvider>
       </SettingsProvider>
     </ToastProvider>

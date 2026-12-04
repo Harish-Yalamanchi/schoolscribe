@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Copy, Download, Pencil, Save, Sparkles, X } from "lucide-react";
-import { api, events, type DownloadProgress, type EmailTool, type SummaryProgress, type SummaryStatus, type Template } from "../api";
+import { Copy, Pencil, Save, Sparkles, X } from "lucide-react";
+import { api, events, type EmailTool, type SummaryProgress, type SummaryStatus, type Template } from "../api";
 import { Button, Card, ProgressBar } from "./ui";
 import { useToast } from "./Toast";
 import { errorMessage } from "../lib/format";
@@ -85,40 +85,16 @@ export function SummaryCard({
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<SummaryProgress | null>(null);
 
-  const [dl, setDl] = useState<DownloadProgress | null>(null);
-  const [downloading, setDownloading] = useState(false);
-
   useEffect(() => {
     api
       .summaryStatus()
-      .then((s) => {
-        setStatus(s);
-        setDownloading(s.downloading);
-      })
+      .then(setStatus)
       .catch(() => setStatus(null));
     const un = events.onSummaryProgress(setProgress);
-    const un2 = events.onSummaryModelProgress(setDl);
     return () => {
       un.then((f) => f());
-      un2.then((f) => f());
     };
   }, []);
-
-  const download = async () => {
-    setDownloading(true);
-    try {
-      await api.downloadSummaryModel();
-      setStatus(await api.summaryStatus());
-      toast.success("Summary model installed.");
-    } catch (e) {
-      toast.error(errorMessage(e, "Couldn't download the summary model."));
-    } finally {
-      setDownloading(false);
-      setDl(null);
-    }
-  };
-
-  const gb = (n: number) => (n / 1e9).toFixed(1);
 
   const [autoDone, setAutoDone] = useState(false);
   useEffect(() => {
@@ -263,34 +239,11 @@ export function SummaryCard({
       ) : summary ? (
         <SummaryMarkdown markdown={summary} />
       ) : status?.installed === false ? (
-        downloading ? (
-          <div className="space-y-2">
-            <ProgressBar
-              value={dl && dl.stage === "downloading" ? dl.downloaded / dl.total : null}
-              label={
-                dl?.stage === "checking"
-                  ? "Checking the download…"
-                  : dl
-                    ? `Downloading the summary model… ${gb(dl.downloaded)} of ${gb(dl.total)} GB`
-                    : "Starting the download…"
-              }
-            />
-            <div className="flex items-center gap-3">
-              <p className="flex-1 text-xs text-muted">
-                You can keep using SchoolScribe. If the connection drops, it continues where it stopped.
-              </p>
-              <Button onClick={() => api.cancelSummaryModelDownload()}><X className="size-4" aria-hidden />Pause</Button>
-            </div>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="flex-1 text-sm text-muted">
-              Summaries need a one-time download of the summary model (Gemma 4, {gb(status.downloadBytes)} GB). It
-              then runs privately on this laptop.
-            </p>
-            <Button variant="primary" onClick={download}><Download className="size-4" aria-hidden />Download summary model</Button>
-          </div>
-        )
+        // Normally impossible: the setup screen installs it before the app opens.
+        <p className="text-sm text-muted">
+          The writing model is missing, so summaries can't be written right now. Close and reopen SchoolScribe to
+          download it again.
+        </p>
       ) : !hasTranscript ? (
         <p className="text-sm text-muted">There's no transcript to summarise.</p>
       ) : (

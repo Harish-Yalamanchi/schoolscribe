@@ -40,8 +40,10 @@ export function SettingsView() {
   const { settings, update } = useSettings();
   const [consent, setConsent] = useState("");
   const [problems, setProblems] = useState<PendingDeletion[]>([]);
+  const [version, setVersion] = useState("");
   useEffect(() => {
     api.deletionProblems().then(setProblems).catch(() => setProblems([]));
+    api.updateStatus().then((s) => setVersion(s.currentVersion)).catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -107,10 +109,11 @@ export function SettingsView() {
                 control={<Toggle id="mic-hints" checked={settings.micActivityHints} onChange={(v) => set({ micActivityHints: v })} />}
               />
               <div className="py-3 last:pb-0">
-                <p className="text-sm font-medium">No internet use except model downloads</p>
+                <p className="text-sm font-medium">No internet use except model downloads and updates</p>
                 <p className="mt-0.5 text-xs text-muted">
-                  SchoolScribe has no analytics or telemetry. It connects to the internet only when you download its AI
-                  models (from github.com). Recordings, transcripts, minutes and emails never leave this laptop.
+                  SchoolScribe has no analytics or telemetry. It connects to the internet only to download its AI models
+                  and, once a day, to check github.com for a signed update. Recordings, transcripts, minutes and emails
+                  never leave this laptop.
                 </p>
               </div>
             </div>
@@ -189,9 +192,12 @@ export function SettingsView() {
       <Card>
         <h2 className="text-lg font-semibold">About</h2>
         <p className="mt-2 text-sm text-muted">
-          SchoolScribe 0.6.4 — private, on-device. Speech: NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0) via sherpa-onnx. Minutes:
+          SchoolScribe{version ? ` ${version}` : ""} — private, on-device. Speech: NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0) via sherpa-onnx. Minutes:
           Google Gemma 4 E2B (Apache 2.0) via llama.cpp. Speakers: WeSpeaker ResNet34 (CC-BY-4.0). The microphone is
           chosen automatically (virtual devices are skipped); you can change it on the Record screen.
+        </p>
+        <p className="mt-2 text-xs text-muted">
+          Updates install automatically: a signed update downloads in the background and you choose when to restart.
         </p>
       </Card>
     </div>

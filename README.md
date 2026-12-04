@@ -12,13 +12,17 @@
 <br>
 
 <p align="center">
-  <a href="https://github.com/Harish-Yalamanchi/schoolscribe/releases/download/v0.6.0/SchoolScribe_0.6.0_x64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Download_for_Windows-0078D4?style=for-the-badge&logo=windows&logoColor=white" height="44"></a>
+  <a href="https://github.com/Harish-Yalamanchi/schoolscribe/releases/latest/download/SchoolScribe-Windows-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Download_for_Windows-0078D4?style=for-the-badge&logo=windows&logoColor=white" height="44"></a>
   &nbsp;&nbsp;
-  <a href="https://github.com/Harish-Yalamanchi/schoolscribe/releases/download/v0.6.0/SchoolScribe_0.6.0_aarch64.dmg"><img alt="Download for Mac" src="https://img.shields.io/badge/Download_for_Mac-111111?style=for-the-badge&logo=apple&logoColor=white" height="44"></a>
+  <a href="https://github.com/Harish-Yalamanchi/schoolscribe/releases/latest/download/SchoolScribe-Mac.dmg"><img alt="Download for Mac" src="https://img.shields.io/badge/Download_for_Mac-111111?style=for-the-badge&logo=apple&logoColor=white" height="44"></a>
 </p>
 
 <p align="center">
-  <sub>Version 0.6.0 · Free · Windows 10 or 11 · Mac with an Apple chip (M1 or newer), macOS 14.2 or newer</sub>
+  <sub>Latest version · Free · Windows 10 or 11 · Mac with an Apple chip (M1 or newer), macOS 14.2 or newer</sub>
+</p>
+
+<p align="center">
+  <sub>Updates arrive automatically; you'll see <b>Restart now</b> when one is ready.</sub>
 </p>
 
 <br>
@@ -111,7 +115,9 @@ More detail: [Privacy & security](SECURITY.md).
 - **Windows install:** per-user (no admin rights), to `%LOCALAPPDATA%\SchoolScribe`. Data:
   `%APPDATA%\com.summaryai.app`; recordings: `%USERPROFILE%\summaryai-recordings`. Uninstalling keeps
   data unless "Delete the application data" is ticked.
-- **Network:** only one-off model downloads from GitHub. No telemetry (checked by an automated test).
+- **Network:** only one-off model downloads from GitHub and a daily check for a signed update
+  (GitHub releases, HTTPS). No telemetry (checked by an automated test). See [SECURITY.md](SECURITY.md).
+- **Releasing:** [docs/RELEASING.md](docs/RELEASING.md).
 - **What's inside:** NVIDIA Parakeet TDT 0.6B v3 + Silero VAD via sherpa-onnx (speech to text), Google
   Gemma 4 E2B via llama.cpp (minutes, emails, answers), WeSpeaker ResNet34
   (voices), Tauri + React.

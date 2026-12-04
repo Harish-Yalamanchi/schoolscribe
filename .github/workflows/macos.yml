@@ -54,11 +54,24 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Signs the automatic-update files (docs/RELEASING.md). Optional.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # Secrets saved by piping from PowerShell end with an invisible line break; remove it.
-          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
             export "$v=$(printf '%s' "${!v}" | tr -d '\r\n')"
           done
+          # The signed update files (SchoolScribe.app.tar.gz + .sig) need the updater key; without
+          # it the build still works, just without them.
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            UPDATER=true
+            echo "::notice::Signing the automatic-update files"
+          else
+            UPDATER=false
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            echo "::notice::No TAURI_SIGNING_PRIVATE_KEY secret: building without automatic-update files"
+          fi
           export APPLE_CERTIFICATE="$(printf '%s' "$APPLE_CERTIFICATE" | tr -d ' \t')"
           if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
             # Check the certificate opens before the long build, with a clear message if not.
@@ -72,15 +85,19 @@ jobs:
             fi
             security delete-keychain "$KC"; rm -f "$RUNNER_TEMP/cert.p12"
             echo "::notice::Signing with a Developer ID certificate and notarising with Apple"
-            pnpm tauri build --target aarch64-apple-darwin --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$APPLE_SIGNING_IDENTITY\"}}}"
+            pnpm tauri build --target aarch64-apple-darwin --config "{\"bundle\":{\"createUpdaterArtifacts\":$UPDATER,\"macOS\":{\"signingIdentity\":\"$APPLE_SIGNING_IDENTITY\"}}}"
           else
             echo "::notice::No Apple Developer ID set up: ad-hoc signed build (users click Open Anyway once)"
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
-            pnpm tauri build --target aarch64-apple-darwin
+            pnpm tauri build --target aarch64-apple-darwin --config "{\"bundle\":{\"createUpdaterArtifacts\":$UPDATER}}"
           fi
 
       - uses: actions/upload-artifact@v4
         with:
           name: SchoolScribe-mac-apple-silicon
-          path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          # The .dmg, plus the signed update files when the updater key is set.
+          path: |
+            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
           if-no-files-found: error
