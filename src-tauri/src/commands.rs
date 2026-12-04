@@ -452,12 +452,13 @@ async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<
     let model_path = sa_summary::model_path(&state.app_data);
     let progress_app = app.clone();
     let cancel = std::sync::Arc::clone(&state.cancel_summary);
+    let hint = saved_speed(&state.app_data);
     let (markdown, speed) = blocking(move || {
         let _low = crate::guard::BackgroundPriority::new();
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
         let threads = (cores / 2).clamp(1, 4) as i32;
         let _ = progress_app.emit("summary-progress", sa_summary::Progress { stage: "loading".into(), done: 0, total: 1 });
-        let summarizer = sa_summary::Summarizer::load(&model_path, threads)?;
+        let summarizer = sa_summary::Summarizer::load(&model_path, threads)?.with_speed_hint(hint);
         let out = summarizer.summarize(&meeting.title, &transcript, notes.as_deref(), meeting.template.as_deref(), &cancel, &mut |p| {
             let _ = progress_app.emit("summary-progress", p);
         });
@@ -908,14 +909,29 @@ pub fn save_summary_text(state: State<'_, AppState>, id: String, markdown: Strin
 /// Shorten / More formal / Fix clarity on the (unsaved) minutes text. Returns the new text; the
 /// teacher saves it. Refused if the model dropped a section.
 #[tauri::command]
-pub async fn rewrite_summary(state: State<'_, AppState>, markdown: String, tool: sa_summary::email::Tool) -> Result<String, String> {
+pub async fn rewrite_summary(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    markdown: String,
+    tool: sa_summary::email::Tool,
+) -> Result<String, String> {
     use sa_summary::email;
     if markdown.trim().is_empty() {
         return Err("There is no summary text to rewrite.".into());
     }
     let prompt = email::summary_tool_prompt(tool, &markdown);
     let before = markdown.clone();
-    let out = with_model(&state, move |m, cancel| m.write(&prompt, 900, EMAIL_TEMPERATURE, cancel)).await?;
+    let hint = saved_speed(&state.app_data);
+    // The rewrite is about as long as the minutes (shorter for Shorten): ~4 characters a token.
+    let expected = (markdown.len() / 4).max(50);
+    let _ = app.emit("summary-progress", sa_summary::Progress { stage: "loading".into(), done: 0, total: 1 });
+    let out = with_model(&state, move |m, cancel| {
+        m.set_speed_hint(hint);
+        m.write_with_progress(&prompt, 900, expected, EMAIL_TEMPERATURE, cancel, &mut |p| {
+            let _ = app.emit("summary-progress", p);
+        })
+    })
+    .await?;
     email::check_summary_rewrite(&before, &out)
         .ok_or_else(|| "The model didn't keep all the sections, so your summary is unchanged. Try again or edit it by hand.".into())
 }

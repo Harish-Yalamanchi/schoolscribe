@@ -28,3 +28,13 @@ export function longMeetingNotice(plan: SummaryPlan): string | null {
   }
   return null;
 }
+
+/** "About N min left" from how far the model is (0–1) and the time so far. Null until there's
+ * enough to go on (the first few seconds, or under 3% done). */
+export function remainingText(fraction: number, elapsedSec: number): string | null {
+  if (!(fraction >= 0.03) || fraction >= 1 || elapsedSec < 5) return null;
+  const left = (elapsedSec * (1 - fraction)) / fraction;
+  if (left < 45) return "Almost done.";
+  const m = Math.round(left / 60);
+  return m <= 1 ? "About a minute left." : `About ${m} minutes left.`;
+}

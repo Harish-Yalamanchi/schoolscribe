@@ -2,6 +2,21 @@
 
 All notable changes to SchoolScribe. Versions follow [semantic versioning](https://semver.org/).
 
+## [0.7.1] — Unreleased
+
+### Changed
+- **Long meetings in one go:** the writing model's memory grows with the job (up to 16k tokens), so
+  most 1–2 hour meetings are summarised in a single pass. Short meetings, emails and Ask use the same
+  memory as before.
+- **Minutes that don't get cut off:** more room for the answer; if the model still runs out, it tries
+  once more with tighter wording, and otherwise says "This summary was cut short". Decisions and action
+  items are written first; ideas that were only suggested no longer become decisions, and owners are
+  never invented. Long dead stretches ("Yeah.", "Mm." for a minute or more) are left out.
+- **Time and progress:** the Summary panel says about how long a summary will take on this computer
+  (learned from real runs), shows a moving progress bar with a percentage and time left, and long
+  meetings get a plain note about memory and time. **Rewrite summary** and Shorten / More formal / Fix
+  clarity show the same progress instead of only a message at the end.
+
 ## [0.7.0] — Unreleased
 
 ### Added

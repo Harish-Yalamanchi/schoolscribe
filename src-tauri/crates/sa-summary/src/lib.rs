@@ -7,6 +7,7 @@
 pub mod ask;
 pub mod prepare;
 pub mod estimate;
+mod meter;
 pub mod evidence;
 pub mod minutes;
 pub mod download;
@@ -104,7 +105,14 @@ pub struct Summarizer {
     model: LlamaModel,
     threads: i32,
     stats: std::sync::Mutex<Stats>,
+    /// Speed saved from earlier runs on this computer, for the progress bar's time weighting.
+    speed_hint: std::sync::Mutex<estimate::Speed>,
 }
+
+/// Rough length of finished minutes, in tokens (for the progress bar).
+const TYPICAL_MINUTES_TOKENS: usize = 900;
+/// Emit a progress update every this many written tokens.
+const PROGRESS_EVERY: usize = 16;
 
 /// Tokens read / written and the time each took, over this model's jobs (for the time estimate).
 #[derive(Default)]
@@ -124,7 +132,21 @@ impl Summarizer {
         }
         let model = LlamaModel::load_from_file(backend()?, model_path, &LlamaModelParams::default())
             .context("The summary model file is missing or damaged")?;
-        Ok(Self { model, threads: threads.clamp(1, 4), stats: Default::default() })
+        Ok(Self { model, threads: threads.clamp(1, 4), stats: Default::default(), speed_hint: Default::default() })
+    }
+
+    /// Uses the speed saved from earlier runs to weight the progress bar.
+    pub fn with_speed_hint(self, speed: estimate::Speed) -> Self {
+        self.set_speed_hint(speed);
+        self
+    }
+
+    pub fn set_speed_hint(&self, speed: estimate::Speed) {
+        *self.speed_hint.lock().unwrap() = speed;
+    }
+
+    fn hint(&self) -> estimate::Speed {
+        *self.speed_hint.lock().unwrap()
     }
 
     /// The speed measured on this computer so far, if enough was read and written to tell.
@@ -166,18 +188,27 @@ impl Summarizer {
             count(&summary_prompt(title, source, chunked, notes.as_deref(), tpl, false)) <= FINAL_INPUT_TOKENS
         };
         let chunked = count(transcript) > SINGLE_PASS_TOKENS || !fits(transcript, false);
+        let mut meter_cell: Option<meter::Meter> = None;
+        let mut final_pass = 0;
         let source = if !chunked {
             transcript.to_string()
         } else {
             let chunks = split_by_tokens(transcript, CHUNK_TOKENS, &count);
-            let total = chunks.len() as u32;
+            let n = chunks.len();
+            let note_tokens = NOTES_MAX_TOKENS * 3 / 4;
+            let mut passes: Vec<meter::Pass> = chunks.iter().map(|c| meter::Pass { read: count(c) + 250, write: note_tokens }).collect();
+            let final_read = (n * note_tokens).min(FINAL_INPUT_TOKENS) + 1000 + notes.as_deref().map_or(0, &count);
+            passes.push(meter::Pass { read: final_read, write: TYPICAL_MINUTES_TOKENS });
+            meter_cell = Some(meter::Meter::new(self.hint(), passes));
+            let m = meter_cell.as_mut().unwrap();
             let mut facts = Vec::new();
             for (i, chunk) in chunks.iter().enumerate() {
-                on_progress(Progress { stage: "reading".into(), done: i as u32, total });
-                let raw = self.generate(&notes_prompt(title, chunk, i + 1, chunks.len()), NOTES_MAX_TOKENS, cancel)?;
+                let mut step = |r: usize, w: usize| on_progress(Progress { stage: "reading".into(), done: m.at(i, r, w), total: 1000 });
+                step(0, 0);
+                let (raw, _) = self.generate_full(&notes_prompt(title, chunk, i + 1, n), NOTES_MAX_TOKENS, 0.3, cancel, &mut step)?;
                 facts.extend(minutes::parse_notes(&strip_part_labels(&raw), chunk));
             }
-            on_progress(Progress { stage: "reading".into(), done: total, total });
+            final_pass = n;
             // Very long meetings: condense the notes again until the final prompt fits.
             let mut rounds = 0;
             while !fits(&minutes::routed(&facts), true) && rounds < 3 {
@@ -199,12 +230,24 @@ impl Summarizer {
                 cut_to_tokens(&routed, room.saturating_sub(16), &count)
             }
         };
+        let mut meter = meter_cell.unwrap_or_else(|| {
+            let read = count(&summary_prompt(title, &source, chunked, notes.as_deref(), tpl, false));
+            meter::Meter::new(self.hint(), vec![meter::Pass { read, write: TYPICAL_MINUTES_TOKENS }])
+        });
+        let mut attempt = 0;
         let (out, cut_short) = minutes::write_with_retry(|tight| {
-            on_progress(Progress { stage: "writing".into(), done: 0, total: 1 });
+            // A retry after a cut-off holds the bar (its pass is past the plan).
+            let pass = final_pass + attempt;
+            attempt += 1;
+            let mut step = |r: usize, w: usize| {
+                let stage = if w == 0 { "reading" } else { "writing" };
+                on_progress(Progress { stage: stage.into(), done: meter.at(pass, r, w), total: 1000 });
+            };
+            step(0, 0);
             let prompt = summary_prompt(title, &source, chunked, notes.as_deref(), tpl, tight);
-            self.generate_full(&prompt, MAX_NEW_TOKENS, MINUTES_TEMPERATURE, cancel)
+            self.generate_full(&prompt, MAX_NEW_TOKENS, MINUTES_TEMPERATURE, cancel, &mut step)
         })?;
-        on_progress(Progress { stage: "writing".into(), done: 1, total: 1 });
+        on_progress(Progress { stage: "writing".into(), done: 1000, total: 1000 });
         Ok(minutes::finish(&out, cut_short, tpl))
     }
 
@@ -252,12 +295,44 @@ impl Summarizer {
     }
 
     fn generate_with(&self, user_text: &str, max_new: usize, temperature: f32, cancel: &AtomicBool) -> anyhow::Result<String> {
-        Ok(self.generate_full(user_text, max_new, temperature, cancel)?.0)
+        Ok(self.generate_full(user_text, max_new, temperature, cancel, &mut |_, _| {})?.0)
+    }
+
+    /// Like `write`, reporting progress (‰ of the expected time) as it reads and writes.
+    /// `expected_write`: roughly how many tokens the answer will be.
+    pub fn write_with_progress(
+        &self,
+        user_text: &str,
+        max_new: usize,
+        expected_write: usize,
+        temperature: f32,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> anyhow::Result<String> {
+        let read = self.count_tokens(user_text) + 64;
+        let mut meter = meter::Meter::new(self.hint(), vec![meter::Pass { read, write: expected_write.clamp(1, max_new) }]);
+        let mut step = |r: usize, w: usize| {
+            let stage = if w == 0 { "reading" } else { "writing" };
+            on_progress(Progress { stage: stage.into(), done: meter.at(0, r, w), total: 1000 });
+        };
+        step(0, 0);
+        let out = self.generate_full(user_text, max_new, temperature, cancel, &mut step)?.0;
+        on_progress(Progress { stage: "writing".into(), done: 1000, total: 1000 });
+        Ok(out)
     }
 
     /// The text, and whether generation stopped because it reached `max_new` tokens (cut short)
     /// rather than at the model's own end of turn.
-    fn generate_full(&self, user_text: &str, max_new: usize, temperature: f32, cancel: &AtomicBool) -> anyhow::Result<(String, bool)> {
+    /// `on_step(read, written)`: called after each batch of the prompt is read and every
+    /// `PROGRESS_EVERY` written tokens.
+    fn generate_full(
+        &self,
+        user_text: &str,
+        max_new: usize,
+        temperature: f32,
+        cancel: &AtomicBool,
+        on_step: &mut dyn FnMut(usize, usize),
+    ) -> anyhow::Result<(String, bool)> {
         let prompt = self.format_prompt(user_text)?;
         let vocab = self.model.vocab();
         // The template usually starts with <bos>; only add it ourselves if it doesn't.
@@ -291,6 +366,7 @@ impl Summarizer {
             if cancel.load(Ordering::Relaxed) {
                 bail!("Summary cancelled.");
             }
+            on_step((c * N_BATCH + chunk.len()).min(tokens.len()), 0);
         }
 
         let read_secs = started.elapsed().as_secs_f64();
@@ -315,6 +391,9 @@ impl Summarizer {
                 break;
             }
             out.push(tok);
+            if out.len() % PROGRESS_EVERY == 0 {
+                on_step(tokens.len(), out.len());
+            }
             batch.clear();
             batch.add(tok, pos, &[0], true)?;
             ctx.decode(&mut batch).context("The summary model failed while writing")?;

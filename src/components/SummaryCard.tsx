@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Copy, Pencil, Save, Sparkles, X } from "lucide-react";
 import { api, events, type EmailTool, type SummaryPlan, type SummaryProgress, type SummaryStatus, type Template } from "../api";
-import { estimateText, longMeetingNotice } from "../lib/summaryPlan";
+import { estimateText, longMeetingNotice, remainingText } from "../lib/summaryPlan";
 import { Button, Card, ProgressBar } from "./ui";
 import { useToast } from "./Toast";
 import { errorMessage } from "../lib/format";
@@ -65,6 +65,12 @@ const STAGE: Record<string, string> = {
   writing: "Writing the summary…",
 };
 
+const REWRITE_STAGE: Record<string, string> = {
+  loading: "Loading the summary model…",
+  reading: "Reading your summary…",
+  writing: "Rewriting…",
+};
+
 export function SummaryCard({
   meetingId,
   summary,
@@ -106,7 +112,7 @@ export function SummaryCard({
   }, [meetingId, hasTranscript]);
   useEffect(() => {
     if (startedAt === null) return;
-    const t = window.setInterval(() => setNow(Date.now()), 5000);
+    const t = window.setInterval(() => setNow(Date.now()), 2000);
     return () => window.clearInterval(t);
   }, [startedAt]);
   const notice = plan ? longMeetingNotice(plan) : null;
@@ -159,7 +165,9 @@ export function SummaryCard({
     }
   };
 
-  const pct = progress && progress.total > 0 ? progress.done / progress.total : null;
+  // Every model job now reports how far it is (‰ of the expected time); "loading" has no share yet.
+  const pct = progress && progress.total > 1 ? progress.done / progress.total : null;
+  const elapsed = startedAt === null ? 0 : (now - startedAt) / 1000;
 
   // Editing: the teacher's own changes, plus Shorten / More formal / Fix clarity (the model sees
   // only this text). Nothing is saved until Save.
@@ -169,12 +177,17 @@ export function SummaryCard({
   const runTool = async (t: EmailTool) => {
     if (editing === null) return;
     setTool(t);
+    setProgress(null);
+    setStartedAt(Date.now());
+    setNow(Date.now());
     try {
       setEditing(await api.rewriteSummary(editing, t));
     } catch (e) {
       toast.error(errorMessage(e, "Couldn't rewrite the summary."));
     } finally {
       setTool(null);
+      setProgress(null);
+      setStartedAt(null);
     }
   };
   const saveEdit = async () => {
@@ -230,12 +243,14 @@ export function SummaryCard({
       </div>
       {busy ? (
         <div className="space-y-2">
-          <ProgressBar
-            value={progress?.stage === "reading" ? pct : null}
-            label={STAGE[progress?.stage ?? "loading"] ?? "Working…"}
-          />
+          <ProgressBar value={pct} label={STAGE[progress?.stage ?? "loading"] ?? "Working…"} />
+          <p className="text-xs font-medium">
+            {STAGE[progress?.stage ?? "loading"] ?? "Working…"}
+            {pct !== null && ` ${Math.round(pct * 100)}%`}
+          </p>
           <p className="text-xs text-muted" aria-live="polite">
-            {plan && startedAt !== null ? `${estimateText(plan, (now - startedAt) / 1000)} ` : ""}
+            {plan && startedAt !== null ? `${estimateText(plan, elapsed)} ` : ""}
+            {pct !== null && remainingText(pct, elapsed) ? `${remainingText(pct, elapsed)} ` : ""}
             Runs on this laptop at low priority, so other apps stay responsive.
           </p>
           {notice && <p className="text-xs text-muted">{notice}</p>}
@@ -250,6 +265,16 @@ export function SummaryCard({
             ))}
             {tool !== null && <Button onClick={() => api.cancelSummary()}><X className="size-4" aria-hidden />Cancel</Button>}
           </div>
+          {tool !== null && (
+            <div className="space-y-1">
+              <ProgressBar value={pct} label={REWRITE_STAGE[progress?.stage ?? "loading"] ?? "Rewriting…"} />
+              <p className="text-xs text-muted" aria-live="polite">
+                {REWRITE_STAGE[progress?.stage ?? "loading"] ?? "Rewriting…"}
+                {pct !== null && ` ${Math.round(pct * 100)}%`}
+                {pct !== null && remainingText(pct, elapsed) ? ` · ${remainingText(pct, elapsed)}` : ""}
+              </p>
+            </div>
+          )}
           <label htmlFor={`sum-edit-${meetingId}`} className="sr-only">Edit the summary</label>
           <textarea
             id={`sum-edit-${meetingId}`}
