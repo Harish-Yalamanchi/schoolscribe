@@ -105,6 +105,15 @@ export interface SummaryStatus {
   downloadBytes: number;
 }
 
+/** How long a meeting's summary should take on this computer, and whether it needs more memory. */
+export interface SummaryPlan {
+  transcriptTokens: number;
+  singlePass: boolean;
+  largeContext: boolean;
+  seconds: number;
+  minutes: number;
+}
+
 export interface SummaryProgress {
   stage: "loading" | "reading" | "writing" | string;
   done: number;
@@ -268,6 +277,7 @@ export const api = {
   /** Writes (or rewrites) the meeting's summary; resolves with the Markdown. Minutes for long meetings. */
   summarizeMeeting: (id: string) => invoke<string>("summarize_meeting", { id }),
   cancelSummary: () => invoke<void>("cancel_summary"),
+  summaryPlan: (id: string) => invoke<SummaryPlan>("summary_plan", { id }),
   downloadSummaryModel: () => invoke<void>("download_summary_model"),
   /** "Written by Gemma 4 E2B" / "Edited by you", or null if the meeting has no summary. */
   summaryWrittenBy: (id: string) => invoke<string | null>("summary_written_by", { id }),

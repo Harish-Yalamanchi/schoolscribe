@@ -236,6 +236,7 @@ pub fn run() {
             commands::cancel_summary_model_download,
             commands::save_notes,
             commands::summary_written_by,
+            commands::summary_plan,
             commands::ask_meetings,
             setup::setup_status,
             setup::run_setup,

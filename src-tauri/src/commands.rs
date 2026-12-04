@@ -384,45 +384,93 @@ pub async fn summarize_meeting(app: AppHandle, state: State<'_, AppState>, id: S
     result
 }
 
-async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<String, String> {
-    {
-        let meeting = state.store.get_meeting(id).map_err(err)?.ok_or("That meeting no longer exists.")?;
-        let segments = state.store.segments(id).map_err(err)?;
-        // What the model reads: fillers and dead stretches dropped, one speaker's lines merged, no timestamps.
-        let lines: Vec<sa_summary::prepare::Line> =
-            segments.iter().map(|s| sa_summary::prepare::Line { start_ms: Some(s.start_ms), speaker: s.speaker.as_deref(), text: &s.text }).collect();
-        let transcript = sa_summary::prepare::transcript_for_model(&lines);
-        if let Some(free) = crate::guard::free_ram_bytes() {
-            if free < crate::guard::MIN_FREE_RAM_FOR_SUMMARY {
-                return Err(format!(
-                    "Not enough free memory for a summary right now ({:.1} GB free, about 3 GB needed). Close some apps or tabs and try again.",
-                    free as f64 / 1e9
-                ));
-            }
-        }
-        let notes = state.store.notes(id).map_err(err)?;
-        if transcript.trim().is_empty() && notes.as_deref().is_none_or(|n| n.trim().is_empty()) {
-            return Err("This meeting has no transcript or notes to summarise.".into());
-        }
-        let model_path = sa_summary::model_path(&state.app_data);
-        let progress_app = app.clone();
-        let cancel = std::sync::Arc::clone(&state.cancel_summary);
-        let markdown = blocking(move || {
-            let _low = crate::guard::BackgroundPriority::new();
-            let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-            let threads = (cores / 2).clamp(1, 4) as i32;
-            let _ = progress_app.emit("summary-progress", sa_summary::Progress { stage: "loading".into(), done: 0, total: 1 });
-            let summarizer = sa_summary::Summarizer::load(&model_path, threads)?;
-            let out = summarizer.summarize(&meeting.title, &transcript, notes.as_deref(), meeting.template.as_deref(), &cancel, &mut |p| {
-                let _ = progress_app.emit("summary-progress", p);
-            });
-            drop(summarizer); // free the ~3 GB model straight away
-            out
-        })
-        .await?;
-        state.store.save_summary(id, &markdown, sa_summary::MODEL_FILE).map_err(err)?;
-        Ok(markdown)
+/// What the summary model reads for a meeting: the prepared transcript (fillers and dead stretches
+/// dropped, one speaker's lines merged, no timestamps) and the teacher's notes.
+fn summary_material(state: &AppState, id: &str) -> Result<(String, Option<String>), String> {
+    let segments = state.store.segments(id).map_err(err)?;
+    let lines: Vec<sa_summary::prepare::Line> = segments
+        .iter()
+        .map(|s| sa_summary::prepare::Line { start_ms: Some(s.start_ms), speaker: s.speaker.as_deref(), text: &s.text })
+        .collect();
+    let notes = state.store.notes(id).map_err(err)?.filter(|n| !n.trim().is_empty());
+    Ok((sa_summary::prepare::transcript_for_model(&lines), notes))
+}
+
+const SPEED_FILE: &str = "summary_speed.json";
+
+/// The summary speed measured on this computer (or a cautious default before the first summary).
+fn saved_speed(app_data: &std::path::Path) -> sa_summary::estimate::Speed {
+    std::fs::read(app_data.join(SPEED_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_speed(app_data: &std::path::Path, measured: sa_summary::estimate::Speed) {
+    let blended = saved_speed(app_data).blend(measured);
+    if let Err(e) = serde_json::to_vec(&blended).map_err(anyhow::Error::from).and_then(|b| Ok(std::fs::write(app_data.join(SPEED_FILE), b)?)) {
+        log::warn!("could not save the summary speed: {e:#}");
     }
+}
+
+/// Extra free memory a long meeting's larger context needs on top of the model.
+const LARGE_CONTEXT_EXTRA_RAM: u64 = 1024 * 1024 * 1024;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryPlan {
+    #[serde(flatten)]
+    plan: sa_summary::estimate::Plan,
+    /// Rounded up, at least 1.
+    minutes: u64,
+}
+
+/// How long the summary of this meeting will take and whether it needs more memory (shown before
+/// and while it runs).
+#[tauri::command(async)]
+pub fn summary_plan(state: State<'_, AppState>, id: String) -> Result<SummaryPlan, String> {
+    let (transcript, notes) = summary_material(&state, &id)?;
+    let plan = sa_summary::estimate::plan(transcript.len(), notes.as_deref().map_or(0, str::len), saved_speed(&state.app_data));
+    Ok(SummaryPlan { minutes: plan.seconds.div_ceil(60).max(1), plan })
+}
+
+async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<String, String> {
+    let meeting = state.store.get_meeting(id).map_err(err)?.ok_or("That meeting no longer exists.")?;
+    let (transcript, notes) = summary_material(state, id)?;
+    if transcript.trim().is_empty() && notes.is_none() {
+        return Err("This meeting has no transcript or notes to summarise.".into());
+    }
+    let plan = sa_summary::estimate::plan(transcript.len(), notes.as_deref().map_or(0, str::len), saved_speed(&state.app_data));
+    let needed = crate::guard::MIN_FREE_RAM_FOR_SUMMARY + if plan.large_context { LARGE_CONTEXT_EXTRA_RAM } else { 0 };
+    if let Some(free) = crate::guard::free_ram_bytes() {
+        if free < needed {
+            return Err(format!(
+                "Not enough free memory for this summary right now ({:.1} GB free, about {:.0} GB needed{}). Close some apps or tabs and try again.",
+                free as f64 / 1e9,
+                needed as f64 / 1e9,
+                if plan.large_context { " for a long meeting" } else { "" },
+            ));
+        }
+    }
+    let model_path = sa_summary::model_path(&state.app_data);
+    let progress_app = app.clone();
+    let cancel = std::sync::Arc::clone(&state.cancel_summary);
+    let (markdown, speed) = blocking(move || {
+        let _low = crate::guard::BackgroundPriority::new();
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let threads = (cores / 2).clamp(1, 4) as i32;
+        let _ = progress_app.emit("summary-progress", sa_summary::Progress { stage: "loading".into(), done: 0, total: 1 });
+        let summarizer = sa_summary::Summarizer::load(&model_path, threads)?;
+        let out = summarizer.summarize(&meeting.title, &transcript, notes.as_deref(), meeting.template.as_deref(), &cancel, &mut |p| {
+            let _ = progress_app.emit("summary-progress", p);
+        });
+        let speed = summarizer.measured_speed();
+        drop(summarizer); // free the ~3 GB model straight away
+        Ok((out?, speed))
+    })
+    .await?;
+    if let Some(s) = speed {
+        save_speed(&state.app_data, s);
+    }
+    state.store.save_summary(id, &markdown, sa_summary::MODEL_FILE).map_err(err)?;
+    Ok(markdown)
 }
 
 #[tauri::command]

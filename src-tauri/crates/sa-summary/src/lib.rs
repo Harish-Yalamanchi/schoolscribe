@@ -6,6 +6,7 @@
 
 pub mod ask;
 pub mod prepare;
+pub mod estimate;
 pub mod evidence;
 pub mod minutes;
 pub mod download;
@@ -27,22 +28,35 @@ use llama_cpp_2::sampling::LlamaSampler;
 use serde::Serialize;
 
 pub const MODEL_FILE: &str = "gemma-4-E2B-it-Q4_K_M.gguf";
-const N_CTX: u32 = 8192;
+/// The largest context any job may use. Each job gets only what it needs (prompt + answer, rounded
+/// up to `CTX_STEP`), because llama.cpp reserves memory for the whole window: short meetings,
+/// emails and Ask answers stay as light as before; only long meetings use the larger window.
+const N_CTX_MAX: usize = 16_384;
+const CTX_STEP: usize = 1024;
+/// Context size of a typical short job (used to tell when a meeting needs more memory).
+pub(crate) const SMALL_CTX: usize = 8192;
 const N_BATCH: usize = 256; // smaller batches = smaller compute buffers (less RAM)
 /// Room for the final minutes (long staff meetings were being cut off at 800).
-const MAX_NEW_TOKENS: usize = 1400;
-/// The final prompt must fit in the context next to MAX_NEW_TOKENS (with a small margin for the
-/// chat markers); longer material is condensed first.
-const FINAL_INPUT_TOKENS: usize = 6500;
-const _: () = assert!(FINAL_INPUT_TOKENS + MAX_NEW_TOKENS + 200 <= N_CTX as usize);
+pub(crate) const MAX_NEW_TOKENS: usize = 1400;
+/// The final prompt must fit in the context next to MAX_NEW_TOKENS (with a margin for the chat
+/// markers); longer material is condensed first.
+pub(crate) const FINAL_INPUT_TOKENS: usize = 14_500;
+const _: () = assert!(FINAL_INPUT_TOKENS + MAX_NEW_TOKENS + 200 <= N_CTX_MAX);
 /// Lower temperature for the final minutes: steadier, closer to the material.
 const MINUTES_TEMPERATURE: f32 = 0.2;
-/// Transcript tokens that fit in one pass next to the prompt and the answer.
-const SINGLE_PASS_TOKENS: usize = 5500;
-const CHUNK_TOKENS: usize = 3500;
-const NOTES_MAX_TOKENS: usize = 300; // 8 tagged bullets
+/// Transcript tokens read in one pass (most 1–2 hour meetings); longer ones are chunked.
+pub(crate) const SINGLE_PASS_TOKENS: usize = 12_500;
+pub(crate) const CHUNK_TOKENS: usize = 3500;
+pub(crate) const NOTES_MAX_TOKENS: usize = 300; // 8 tagged bullets
 /// The teacher's typed notes sent with the final pass (longer notes are cut, with a marker).
-const TEACHER_NOTES_MAX_TOKENS: usize = 1000;
+pub(crate) const TEACHER_NOTES_MAX_TOKENS: usize = 1000;
+
+/// Context for a job: prompt + answer + a small margin, rounded up, never above `N_CTX_MAX`.
+/// None when it can't fit at all.
+fn ctx_size(prompt_tokens: usize, max_new: usize) -> Option<usize> {
+    let need = prompt_tokens + max_new + 64;
+    (need <= N_CTX_MAX).then(|| need.div_ceil(CTX_STEP) * CTX_STEP).map(|n| n.min(N_CTX_MAX))
+}
 
 pub fn model_path(app_data: &Path) -> PathBuf {
     app_data.join("models").join("summary").join(MODEL_FILE)
@@ -89,6 +103,18 @@ fn backend() -> anyhow::Result<&'static LlamaBackend> {
 pub struct Summarizer {
     model: LlamaModel,
     threads: i32,
+    stats: std::sync::Mutex<Stats>,
+}
+
+/// Tokens read / written and the time each took, over this model's jobs (for the time estimate).
+#[derive(Default)]
+struct Stats {
+    read_tokens: usize,
+    read_secs: f64,
+    write_tokens: usize,
+    write_secs: f64,
+    chars: usize,
+    char_tokens: usize,
 }
 
 impl Summarizer {
@@ -98,7 +124,17 @@ impl Summarizer {
         }
         let model = LlamaModel::load_from_file(backend()?, model_path, &LlamaModelParams::default())
             .context("The summary model file is missing or damaged")?;
-        Ok(Self { model, threads: threads.clamp(1, 4) })
+        Ok(Self { model, threads: threads.clamp(1, 4), stats: Default::default() })
+    }
+
+    /// The speed measured on this computer so far, if enough was read and written to tell.
+    pub fn measured_speed(&self) -> Option<estimate::Speed> {
+        let s = self.stats.lock().unwrap();
+        (s.read_secs >= 2.0 && s.write_secs >= 2.0 && s.char_tokens > 0).then(|| estimate::Speed {
+            read_tps: s.read_tokens as f64 / s.read_secs,
+            write_tps: s.write_tokens as f64 / s.write_secs,
+            chars_per_token: s.chars as f64 / s.char_tokens as f64,
+        })
     }
 
     /// Markdown summary from the transcript plus the teacher's own notes (if any). Blocking;
@@ -117,6 +153,12 @@ impl Summarizer {
         let notes = notes.map(str::trim).filter(|n| !n.is_empty()).map(|n| cut_to_tokens(n, TEACHER_NOTES_MAX_TOKENS, &count));
         if transcript.is_empty() && notes.is_none() {
             bail!("This meeting has no transcript or notes to summarise.");
+        }
+        {
+            // Characters per token of this transcript, for later estimates.
+            let mut s = self.stats.lock().unwrap();
+            s.chars += transcript.len();
+            s.char_tokens += count(transcript);
         }
         let tpl = templates::by_id(template);
         // The final prompt (rules, sections, notes, source) must leave room for the whole answer.
@@ -221,12 +263,13 @@ impl Summarizer {
         // The template usually starts with <bos>; only add it ourselves if it doesn't.
         let add_bos = !prompt.starts_with("<bos>");
         let tokens = vocab.tokenize(prompt.as_bytes(), add_bos, true);
-        if tokens.len() + max_new > N_CTX as usize {
+        let Some(n_ctx) = ctx_size(tokens.len(), max_new) else {
             bail!("This part of the transcript is too long for the summary model ({} tokens).", tokens.len());
-        }
+        };
+        let started = std::time::Instant::now();
 
         let params = LlamaContextParams::default()
-            .with_n_ctx(NonZeroU32::new(N_CTX))
+            .with_n_ctx(NonZeroU32::new(n_ctx as u32))
             .with_n_batch(N_BATCH as u32)
             .with_n_ubatch(128)
             .with_n_threads(self.threads)
@@ -250,6 +293,8 @@ impl Summarizer {
             }
         }
 
+        let read_secs = started.elapsed().as_secs_f64();
+        let writing = std::time::Instant::now();
         let mut sampler = LlamaSampler::chain_simple([
             LlamaSampler::top_k(40),
             LlamaSampler::top_p(0.9, 1),
@@ -275,6 +320,13 @@ impl Summarizer {
             ctx.decode(&mut batch).context("The summary model failed while writing")?;
             pos += 1;
             logits_idx = 0;
+        }
+        {
+            let mut s = self.stats.lock().unwrap();
+            s.read_tokens += tokens.len();
+            s.read_secs += read_secs;
+            s.write_tokens += out.len();
+            s.write_secs += writing.elapsed().as_secs_f64();
         }
         let text = String::from_utf8_lossy(&vocab.detokenize(&out, true, false)).into_owned();
         Ok((clean_output(&text), hit_limit))
@@ -494,6 +546,18 @@ mod tests {
         assert_eq!(written_by(MODEL_FILE), "Written by Gemma 4 E2B");
         assert_eq!(written_by(OLD_QWEN_FILE), "Written by Qwen3.5 4B");
         assert_eq!(written_by("edited"), "Edited by you");
+    }
+
+    #[test]
+    fn context_is_sized_per_job() {
+        // An email or short meeting stays small; the window grows only as needed, up to 16k.
+        assert_eq!(ctx_size(500, 600), Some(2048));
+        assert_eq!(ctx_size(5000, 1400), Some(7168));
+        assert_eq!(ctx_size(12_000, 1400), Some(14_336));
+        assert_eq!(ctx_size(FINAL_INPUT_TOKENS + 100, MAX_NEW_TOKENS), Some(N_CTX_MAX));
+        assert_eq!(ctx_size(16_000, 1400), None);
+        // The chunk passes keep small contexts.
+        assert!(ctx_size(CHUNK_TOKENS + 400, NOTES_MAX_TOKENS).unwrap() <= 5120);
     }
 
     #[test]

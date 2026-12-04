@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Copy, Pencil, Save, Sparkles, X } from "lucide-react";
-import { api, events, type EmailTool, type SummaryProgress, type SummaryStatus, type Template } from "../api";
+import { api, events, type EmailTool, type SummaryPlan, type SummaryProgress, type SummaryStatus, type Template } from "../api";
+import { estimateText, longMeetingNotice } from "../lib/summaryPlan";
 import { Button, Card, ProgressBar } from "./ui";
 import { useToast } from "./Toast";
 import { errorMessage } from "../lib/format";
@@ -96,6 +97,19 @@ export function SummaryCard({
   const [status, setStatus] = useState<SummaryStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<SummaryProgress | null>(null);
+  const [plan, setPlan] = useState<SummaryPlan | null>(null);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasTranscript) return;
+    api.summaryPlan(meetingId).then(setPlan).catch(() => setPlan(null));
+  }, [meetingId, hasTranscript]);
+  useEffect(() => {
+    if (startedAt === null) return;
+    const t = window.setInterval(() => setNow(Date.now()), 5000);
+    return () => window.clearInterval(t);
+  }, [startedAt]);
+  const notice = plan ? longMeetingNotice(plan) : null;
 
   useEffect(() => {
     api
@@ -120,6 +134,8 @@ export function SummaryCard({
   const run = async () => {
     setBusy(true);
     setProgress(null);
+    setStartedAt(Date.now());
+    setNow(Date.now());
     try {
       onSummary(await api.summarizeMeeting(meetingId));
       toast.success("Summary ready.");
@@ -128,6 +144,9 @@ export function SummaryCard({
     } finally {
       setBusy(false);
       setProgress(null);
+      setStartedAt(null);
+      // The speed was just measured on this computer: refresh the estimate.
+      api.summaryPlan(meetingId).then(setPlan).catch(() => {});
     }
   };
 
@@ -215,9 +234,11 @@ export function SummaryCard({
             value={progress?.stage === "reading" ? pct : null}
             label={STAGE[progress?.stage ?? "loading"] ?? "Working…"}
           />
-          <p className="text-xs text-muted">
-            Runs on this laptop at low priority, so other apps stay responsive. Long meetings take a few minutes.
+          <p className="text-xs text-muted" aria-live="polite">
+            {plan && startedAt !== null ? `${estimateText(plan, (now - startedAt) / 1000)} ` : ""}
+            Runs on this laptop at low priority, so other apps stay responsive.
           </p>
+          {notice && <p className="text-xs text-muted">{notice}</p>}
         </div>
       ) : editing !== null ? (
         <div className="space-y-2">
@@ -259,9 +280,13 @@ export function SummaryCard({
       ) : !hasTranscript ? (
         <p className="text-sm text-muted">There's no transcript to summarise.</p>
       ) : (
-        <p className="text-sm text-muted">
-          Create minutes with an overview, decisions and action items — written privately on this laptop.
-        </p>
+        <div className="space-y-1">
+          <p className="text-sm text-muted">
+            Create minutes with an overview, decisions and action items — written privately on this laptop.
+          </p>
+          {plan && <p className="text-xs text-muted">{estimateText(plan)}</p>}
+          {notice && <p className="text-xs text-muted">{notice}</p>}
+        </div>
       )}
     </Card>
   );
