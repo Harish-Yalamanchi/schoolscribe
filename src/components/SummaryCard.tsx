@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Copy, Pencil, Save, Sparkles, X } from "lucide-react";
+import { Copy, Pencil, Save, Sparkles, TriangleAlert, X } from "lucide-react";
 import { api, events, type EmailTool, type SummaryPlan, type SummaryProgress, type SummaryStatus, type Template } from "../api";
+import { DRAFT_NOTICE, splitStamp } from "../lib/minutes";
 import { estimateText, longMeetingNotice, remainingText } from "../lib/summaryPlan";
 import { Button, Card, ProgressBar } from "./ui";
 import { useToast } from "./Toast";
@@ -14,14 +15,39 @@ function renderInline(text: string): ReactNode[] {
   );
 }
 
-export function SummaryMarkdown({ markdown }: { markdown: string }) {
+/** One bullet; a time at its end opens that moment in the transcript. */
+function Point({ text, onTime }: { text: string; onTime?: (ms: number) => void }) {
+  const p = splitStamp(text);
+  if (p.stamp === null || p.ms === null) return <li>{renderInline(text)}</li>;
+  const ms = p.ms;
+  return (
+    <li>
+      {renderInline(p.text)}{" "}
+      {onTime ? (
+        <button
+          type="button"
+          onClick={() => onTime(ms)}
+          aria-label={`Show ${p.stamp} in the transcript`}
+          title="Show this in the transcript"
+          className="rounded px-1 font-mono text-xs text-primary underline-offset-2 hover:underline"
+        >
+          {p.stamp}
+        </button>
+      ) : (
+        <span className="font-mono text-xs text-muted">{p.stamp}</span>
+      )}
+    </li>
+  );
+}
+
+export function SummaryMarkdown({ markdown, onTime }: { markdown: string; onTime?: (ms: number) => void }) {
   const blocks: ReactNode[] = [];
   let bullets: string[] = [];
   const flush = () => {
     if (bullets.length) {
       blocks.push(
         <ul key={blocks.length} className="mb-3 list-disc space-y-1 pl-5">
-          {bullets.map((b, i) => <li key={i}>{renderInline(b)}</li>)}
+          {bullets.map((b, i) => <Point key={i} text={b} onTime={onTime} />)}
         </ul>,
       );
       bullets = [];
@@ -71,11 +97,16 @@ const REWRITE_STAGE: Record<string, string> = {
   writing: "Rewriting…",
 };
 
+/** "Part 2 of 8 · " while a longer meeting is read in parts. */
+const partText = (p: SummaryProgress | null) => (p && p.parts > 1 && p.part > 0 ? `Part ${p.part} of ${p.parts} · ` : "");
+
 export function SummaryCard({
   meetingId,
   summary,
   hasTranscript,
   onSummary,
+  onTime,
+  edited = false,
   autoStart = false,
   template: initialTemplate,
 }: {
@@ -83,6 +114,10 @@ export function SummaryCard({
   summary: string | null;
   hasTranscript: boolean;
   onSummary: (markdown: string) => void;
+  /** Opens the transcript at this time. */
+  onTime?: (ms: number) => void;
+  /** The teacher has edited this summary: copied text no longer says it is a draft. */
+  edited?: boolean;
   autoStart?: boolean;
   template: string | null;
 }) {
@@ -158,7 +193,7 @@ export function SummaryCard({
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(summary ?? "");
+      await navigator.clipboard.writeText(edited ? (summary ?? "") : `${DRAFT_NOTICE}\n\n${summary ?? ""}`);
       toast.success("Summary copied.");
     } catch (e) {
       toast.error(errorMessage(e, "Couldn't copy the summary."));
@@ -245,6 +280,7 @@ export function SummaryCard({
         <div className="space-y-2">
           <ProgressBar value={pct} label={STAGE[progress?.stage ?? "loading"] ?? "Working…"} />
           <p className="text-xs font-medium">
+            {partText(progress)}
             {STAGE[progress?.stage ?? "loading"] ?? "Working…"}
             {pct !== null && ` ${Math.round(pct * 100)}%`}
           </p>
@@ -285,7 +321,7 @@ export function SummaryCard({
             className="w-full rounded-lg border border-line bg-bg px-3 py-2 font-mono text-sm leading-relaxed"
           />
           <p className="text-xs text-muted">
-            Lines starting with ## are headings, lines starting with - are bullet points. Check names: they are often misheard.
+            Lines starting with ## are headings, lines starting with - are bullet points. A time like [12:34] at the end of a point links to the transcript. Check names: they are often misheard.
           </p>
           <div className="flex gap-2">
             <Button variant="primary" onClick={saveEdit} disabled={saving || tool !== null || !editing.trim()}>
@@ -295,7 +331,13 @@ export function SummaryCard({
           </div>
         </div>
       ) : summary ? (
-        <SummaryMarkdown markdown={summary} />
+        <>
+          <p role="note" className="mb-4 flex items-start gap-2 rounded-md bg-[#FFEDD5] px-3 py-2 text-sm text-[#9A3412] dark:bg-[#3B2412] dark:text-[#FED7AA]">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+            {DRAFT_NOTICE}
+          </p>
+          <SummaryMarkdown markdown={summary} onTime={onTime} />
+        </>
       ) : status?.installed === false ? (
         // Normally impossible: the setup screen installs it before the app opens.
         <p className="text-sm text-muted">
@@ -307,7 +349,7 @@ export function SummaryCard({
       ) : (
         <div className="space-y-1">
           <p className="text-sm text-muted">
-            Create minutes with an overview, decisions and action items — written privately on this laptop.
+            Create draft minutes: what was discussed, and possible tasks and decisions for you to confirm. Written privately on this laptop. AI can make mistakes, so check them before you share them.
           </p>
           {plan && <p className="text-xs text-muted">{estimateText(plan)}</p>}
           {notice && <p className="text-xs text-muted">{notice}</p>}

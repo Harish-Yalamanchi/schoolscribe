@@ -2,7 +2,27 @@
 
 All notable changes to SchoolScribe. Versions follow [semantic versioning](https://semver.org/).
 
-## [0.7.1] — Unreleased
+## [0.8.0] — 7 December 2026
+
+### Changed
+- **Minutes are written part by part,** so long meetings no longer skip whole stretches. Each point says
+  what was discussed and links to its place in the transcript.
+- **"Possible tasks and decisions (please confirm)"** replaces Decisions and Action items. It lists
+  people's exact words, checked against the transcript. SchoolScribe no longer says who owns a task or
+  what was decided; you do.
+- **"Please check" notes** mark numbers, days and names that part of the transcript never mentions, and
+  any claim that something was agreed.
+- **"Draft written by AI. It can make mistakes"** is shown with every summary, and goes with copied and
+  exported minutes until you edit them.
+- Your typed notes are added to the minutes exactly as you typed them.
+- Shorten / More formal / Fix clarity never reword exact quotes or your own notes.
+- Long meetings no longer need extra memory, and progress shows which part is being read. They take
+  longer than before: about 13 minutes for a 100-minute meeting on a school laptop.
+
+### Known limits
+- The minutes can still get a meaning wrong, for example by dropping a "not". Check them before sharing.
+
+## [0.7.1] — Not published
 
 ### Changed
 - **Long meetings in one go:** the writing model's memory grows with the job (up to 16k tokens), so

@@ -105,11 +105,9 @@ export interface SummaryStatus {
   downloadBytes: number;
 }
 
-/** How long a meeting's summary should take on this computer, and whether it needs more memory. */
+/** How long a meeting's summary should take on this computer, and in how many parts it is read. */
 export interface SummaryPlan {
-  transcriptTokens: number;
-  singlePass: boolean;
-  largeContext: boolean;
+  parts: number;
   seconds: number;
   minutes: number;
 }
@@ -118,6 +116,9 @@ export interface SummaryProgress {
   stage: "loading" | "reading" | "writing" | string;
   done: number;
   total: number;
+  /** Which part of the meeting is being read (from 1), out of `parts`; 0 when it doesn't apply. */
+  part: number;
+  parts: number;
 }
 
 export interface Settings {

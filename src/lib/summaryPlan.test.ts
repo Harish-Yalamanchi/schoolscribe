@@ -3,13 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { estimateText, longMeetingNotice, remainingText } from "./summaryPlan.js";
 
-const plan = (minutes: number, singlePass = true, largeContext = false) => ({
-  transcriptTokens: 1000,
-  singlePass,
-  largeContext,
-  seconds: minutes * 60,
-  minutes,
-});
+const plan = (minutes: number) => ({ parts: 1, seconds: minutes * 60, minutes });
 
 test("estimate before and while running", () => {
   assert.equal(estimateText(plan(1)), "About a minute to write on this computer.");
@@ -21,9 +15,8 @@ test("estimate before and while running", () => {
 
 test("long-meeting notice only for long meetings", () => {
   assert.equal(longMeetingNotice(plan(2)), null);
-  assert.match(longMeetingNotice(plan(7, true, true)) ?? "", /more memory.*about 7 minutes.*16 GB/);
-  assert.match(longMeetingNotice(plan(12, false)) ?? "", /about 12 minutes\. You can keep using/);
-  assert.doesNotMatch(longMeetingNotice(plan(12, false)) ?? "", /16 GB/);
+  assert.equal(longMeetingNotice(plan(7)), null);
+  assert.match(longMeetingNotice(plan(12)) ?? "", /about 12 minutes\. You can keep using/);
 });
 
 test("time left from progress", () => {

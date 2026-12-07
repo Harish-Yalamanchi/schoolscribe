@@ -1,7 +1,5 @@
 /** Same shape as api.ts SummaryPlan (kept here so this file has no app imports and can be unit-tested). */
 interface SummaryPlan {
-  singlePass: boolean;
-  largeContext: boolean;
   minutes: number;
 }
 
@@ -18,15 +16,10 @@ export function estimateText(plan: SummaryPlan, elapsedSec?: number): string {
   return `${head} in total · ${sofar < 1 ? "under a minute" : `${sofar} min`} so far.`;
 }
 
-/** Long meetings: a plain note about memory and time. Null for ordinary meetings. */
+/** Long meetings: a plain note about time. Null for ordinary meetings. */
 export function longMeetingNotice(plan: SummaryPlan): string | null {
-  if (plan.largeContext) {
-    return `This is a long meeting, so the summary uses more memory and may take ${mins(plan.minutes)}. It works best on a PC with 16 GB of memory. You can keep using SchoolScribe while it runs.`;
-  }
-  if (!plan.singlePass || plan.minutes >= 8) {
-    return `This is a long meeting, so the summary may take ${mins(plan.minutes)}. You can keep using SchoolScribe while it runs.`;
-  }
-  return null;
+  if (plan.minutes < 8) return null;
+  return `This is a long meeting, so the summary may take ${mins(plan.minutes)}. You can keep using SchoolScribe while it runs.`;
 }
 
 /** "About N min left" from how far the model is (0–1) and the time so far. Null until there's

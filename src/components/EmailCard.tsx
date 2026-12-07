@@ -98,12 +98,12 @@ export function EmailCard({ meetingId, summary, segments }: { meetingId: string;
   };
 
   const insertActions = () => {
-    const actions = points.filter((p) => /action/i.test(p.section));
+    const actions = points.filter((p) => /action|possible tasks/i.test(p.section));
     const list = (actions.length ? actions : points.filter((p) => ticked.has(p.id))).map((p) => `- ${p.text}`);
-    if (list.length === 0) return toast.error("The minutes have no action items.");
+    if (list.length === 0) return toast.error("The minutes have no tasks.");
     const el = area.current;
     const at = el ? el.selectionStart : draft.length;
-    const block = `\n\nAction items:\n${list.join("\n")}\n`;
+    const block = `\n\nTasks:\n${list.join("\n")}\n`;
     setDraft(draft.slice(0, at) + block + draft.slice(at));
   };
 
@@ -218,8 +218,8 @@ export function EmailCard({ meetingId, summary, segments }: { meetingId: string;
                 {busy === `${t.label}…` ? `${t.label}…` : t.label}
               </Button>
             ))}
-            <Button disabled={busy !== null} onClick={insertActions} title="Adds the action items from the minutes (no AI)">
-              <ListChecks className="size-4" aria-hidden />Insert action items
+            <Button disabled={busy !== null} onClick={insertActions} title="Adds the possible tasks from the minutes, word for word (no AI)">
+              <ListChecks className="size-4" aria-hidden />Insert tasks
             </Button>
           </div>
           <label htmlFor={`draft-${meetingId}`} className="sr-only">Email draft</label>

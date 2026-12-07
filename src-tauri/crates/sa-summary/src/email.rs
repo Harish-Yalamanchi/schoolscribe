@@ -46,7 +46,7 @@ pub fn points(markdown: &str) -> Vec<Point> {
             section = clean_inline(h.trim_start_matches('#').trim());
             continue;
         }
-        let text = strip_list_marker(line);
+        let text = crate::sections::strip_stamp(strip_list_marker(line));
         let text = clean_inline(text);
         if text.is_empty() || is_nothing(&text) {
             continue;
@@ -80,6 +80,8 @@ fn clean_inline(s: &str) -> String {
 fn is_nothing(t: &str) -> bool {
     let t = t.trim_end_matches('.').to_lowercase();
     matches!(t.as_str(), "not discussed" | "none" | "n/a" | "nothing to report")
+        || t.starts_with("none found. check the transcript")
+        || t.starts_with("no clear topics were found")
 }
 
 const BODY_RULES: &str = "Use ONLY the notes. Do not add facts, names, dates, numbers or promises that are not in the notes. \
@@ -104,7 +106,7 @@ The only person you may name is {c}. Never name any other child or adult."
 
 /// Prompt for a first draft from the ticked points.
 pub fn draft_prompt(points: &[&str], audience: Audience, child: Option<&str>) -> String {
-    let notes: String = points.iter().map(|p| format!("- {}\n", one_line(p))).collect();
+    let notes: String = points.iter().map(|p| format!("- {}\n", one_line(crate::sections::strip_check(p)))).collect();
     format!(
         "You turn a teacher's meeting notes into the list part of an email.\n{}\n{BODY_RULES}\n\
 Write one short, clear bullet line for each note, starting with \"- \". Reply with the bullet lines only.\nNOTES:\n<<<\n{notes}>>>",
@@ -142,7 +144,8 @@ pub fn summary_tool_prompt(tool: Tool, markdown: &str) -> String {
     };
     format!(
         "{task}\nKeep every heading line that starts with \"## \" exactly as it is, in the same order. Keep bullet points \
-starting with \"- \". Keep every name, date and number exactly as written. Add nothing new. No introduction. \
+starting with \"- \". Keep every name, date and number exactly as written, and keep times like [12:34] and notes like \
+(please check: Friday) at the end of their bullet. Add nothing new. No introduction. \
 Reply with the minutes only.\nMINUTES:\n<<<\n{}\n>>>",
         markdown.trim()
     )
@@ -319,6 +322,15 @@ mod tests {
         assert_eq!(p[3].section, "Action items");
         assert_eq!(p[0].section, "Overview");
         assert!(p.iter().enumerate().all(|(i, x)| x.id == i));
+    }
+
+    #[test]
+    fn times_and_check_notes_stay_out_of_emails() {
+        let md = "## Key points\n- **Bus** — It leaves on Friday. (please check: Friday) [12:34]\n\n## Possible tasks and decisions (please confirm)\nNone found. Check the transcript if you expected some.";
+        let p = points(md);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].text, "Bus — It leaves on Friday. (please check: Friday)", "still visible when ticking");
+        assert!(draft_prompt(&[&p[0].text], Audience::Colleague, None).contains("- Bus — It leaves on Friday.\n"));
     }
 
     #[test]

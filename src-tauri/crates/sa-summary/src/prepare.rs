@@ -1,8 +1,8 @@
 //! Tidies a transcript before the summary model reads it (the saved transcript is never changed).
 //!
 //! Small models do better with less noise: lines that are only backchannel ("Yeah.", "Mm.",
-//! "Uh-huh.", "Thank you.") are left out, timestamps are dropped, and one speaker's consecutive lines
-//! are joined into a single turn. That typically removes a quarter to a third of the tokens.
+//! "Uh-huh.", "Thank you.") are left out. Line breaks are kept: without speaker labels, joined lines
+//! became one huge paragraph that the model skipped parts of.
 //! Long dead stretches (a minute or more where every line is one to three words) are dropped too;
 //! a short line on its own ("Agreed.", "Yes, do it.") is always kept.
 
@@ -72,37 +72,6 @@ pub fn is_filler(text: &str) -> bool {
     any
 }
 
-/// The transcript as the model should read it: "Speaker: text" turns, fillers and dead stretches
-/// dropped, no times.
-pub fn transcript_for_model(lines: &[Line]) -> String {
-    let mut out = String::new();
-    let mut current: Option<Option<&str>> = None;
-    let keep = keep_mask(lines);
-    for (line, _) in lines.iter().zip(keep).filter(|(_, k)| *k) {
-        let text = line.text.trim();
-        if text.is_empty() || is_filler(text) {
-            continue;
-        }
-        if current == Some(line.speaker) {
-            out.push(' ');
-        } else {
-            if current.is_some() {
-                out.push('\n');
-            }
-            if let Some(s) = line.speaker {
-                out.push_str(s);
-                out.push_str(": ");
-            }
-            current = Some(line.speaker);
-        }
-        out.push_str(text);
-    }
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,9 +120,6 @@ mod tests {
         // Without times nothing is dropped.
         let untimed: Vec<Line> = (0..10).map(|_| l(Some("You"), "Yes.")).collect();
         assert!(keep_mask(&untimed).iter().all(|k| *k));
-        // And the model text leaves the dead stretch out.
-        let text = transcript_for_model(&lines);
-        assert!(!text.contains("Can you hear?") && text.contains("Agreed.") && text.contains("Yes, do it."));
     }
 
     #[test]
@@ -164,23 +130,5 @@ mod tests {
         for keep in ["Yes.", "No.", "Agreed.", "Sure, I can do that.", "Thank you, Millie, for the report.", "Okay, Friday then."] {
             assert!(!is_filler(keep), "{keep}");
         }
-    }
-
-    #[test]
-    fn turns_are_merged_and_fillers_dropped() {
-        let lines = [
-            l(Some("You"), "Okay, let's start."),
-            l(Some("Others"), "Yeah."),
-            l(Some("You"), "First, the excursion."),
-            l(Some("You"), "It's on Friday."),
-            l(Some("Speaker 2"), "Mm."),
-            l(Some("Speaker 2"), "I can drive."),
-            l(None, "Unlabelled line."),
-        ];
-        assert_eq!(
-            transcript_for_model(&lines),
-            "You: Okay, let's start. First, the excursion. It's on Friday.\nSpeaker 2: I can drive.\nUnlabelled line.\n"
-        );
-        assert_eq!(transcript_for_model(&[l(Some("You"), "Thanks.")]), "");
     }
 }

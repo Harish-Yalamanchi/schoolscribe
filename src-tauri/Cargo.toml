@@ -1,6 +1,6 @@
 [package]
 name = "schoolscribe"
-version = "0.7.1"
+version = "0.8.0"
 description = "SchoolScribe - private, on-device meeting notes"
 authors = ["SchoolScribe contributors"]
 license = "MIT"

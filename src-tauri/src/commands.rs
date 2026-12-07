@@ -335,12 +335,14 @@ fn render(state: &AppState, id: &str, format: ExportFormat) -> Result<String, St
     let meeting = state.store.get_meeting(id).map_err(err)?.ok_or("That meeting no longer exists.")?;
     let segments = state.store.segments(id).map_err(err)?;
     let transcript = sa_store::export(&meeting, &segments, format);
-    Ok(match state.store.summary(id).map_err(err)? {
-        Some(s) if format == ExportFormat::Markdown => {
-            format!("# Summary — {}\n\n{s}\n\n---\n\n{transcript}", meeting.title)
-        }
-        Some(s) => format!("SUMMARY — {}\n\n{s}\n\n----------------------------------------\n\n{transcript}", meeting.title),
-        None => transcript,
+    let Some(summary) = state.store.summary(id).map_err(err)? else { return Ok(transcript) };
+    // Minutes the teacher has edited are theirs; untouched ones say they are a draft.
+    let edited = state.store.summary_model(id).map_err(err)?.as_deref() == Some("edited");
+    let draft = if edited { String::new() } else { format!("{}\n\n", sa_summary::DRAFT_NOTICE) };
+    Ok(if format == ExportFormat::Markdown {
+        format!("# Summary — {}\n\n{draft}{summary}\n\n---\n\n{transcript}", meeting.title)
+    } else {
+        format!("SUMMARY — {}\n\n{draft}{summary}\n\n----------------------------------------\n\n{transcript}", meeting.title)
     })
 }
 
@@ -384,16 +386,18 @@ pub async fn summarize_meeting(app: AppHandle, state: State<'_, AppState>, id: S
     result
 }
 
-/// What the summary model reads for a meeting: the prepared transcript (fillers and dead stretches
-/// dropped, one speaker's lines merged, no timestamps) and the teacher's notes.
-fn summary_material(state: &AppState, id: &str) -> Result<(String, Option<String>), String> {
+/// What the summary model reads for a meeting: the saved lines and the teacher's notes.
+fn summary_material(state: &AppState, id: &str) -> Result<(Vec<SegmentRow>, Option<String>), String> {
     let segments = state.store.segments(id).map_err(err)?;
-    let lines: Vec<sa_summary::prepare::Line> = segments
+    let notes = state.store.notes(id).map_err(err)?.filter(|n| !n.trim().is_empty());
+    Ok((segments, notes))
+}
+
+fn model_lines(segments: &[SegmentRow]) -> Vec<sa_summary::prepare::Line<'_>> {
+    segments
         .iter()
         .map(|s| sa_summary::prepare::Line { start_ms: Some(s.start_ms), speaker: s.speaker.as_deref(), text: &s.text })
-        .collect();
-    let notes = state.store.notes(id).map_err(err)?.filter(|n| !n.trim().is_empty());
-    Ok((sa_summary::prepare::transcript_for_model(&lines), notes))
+        .collect()
 }
 
 const SPEED_FILE: &str = "summary_speed.json";
@@ -410,9 +414,6 @@ fn save_speed(app_data: &std::path::Path, measured: sa_summary::estimate::Speed)
     }
 }
 
-/// Extra free memory a long meeting's larger context needs on top of the model.
-const LARGE_CONTEXT_EXTRA_RAM: u64 = 1024 * 1024 * 1024;
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SummaryPlan {
@@ -422,30 +423,27 @@ pub struct SummaryPlan {
     minutes: u64,
 }
 
-/// How long the summary of this meeting will take and whether it needs more memory (shown before
-/// and while it runs).
+/// How long the summary of this meeting will take (shown before and while it runs).
 #[tauri::command(async)]
 pub fn summary_plan(state: State<'_, AppState>, id: String) -> Result<SummaryPlan, String> {
-    let (transcript, notes) = summary_material(&state, &id)?;
-    let plan = sa_summary::estimate::plan(transcript.len(), notes.as_deref().map_or(0, str::len), saved_speed(&state.app_data));
+    use sa_summary::sections;
+    let (segments, notes) = summary_material(&state, &id)?;
+    let source = sections::source_lines(&model_lines(&segments));
+    // Notes are read by the model only when there is no transcript.
+    let chars = if source.is_empty() { notes.map_or(0, |n| n.len()) } else { sections::text_of(&source).len() };
+    let plan = sa_summary::estimate::plan(chars, saved_speed(&state.app_data));
     Ok(SummaryPlan { minutes: plan.seconds.div_ceil(60).max(1), plan })
 }
 
 async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<String, String> {
     let meeting = state.store.get_meeting(id).map_err(err)?.ok_or("That meeting no longer exists.")?;
-    let (transcript, notes) = summary_material(state, id)?;
-    if transcript.trim().is_empty() && notes.is_none() {
-        return Err("This meeting has no transcript or notes to summarise.".into());
-    }
-    let plan = sa_summary::estimate::plan(transcript.len(), notes.as_deref().map_or(0, str::len), saved_speed(&state.app_data));
-    let needed = crate::guard::MIN_FREE_RAM_FOR_SUMMARY + if plan.large_context { LARGE_CONTEXT_EXTRA_RAM } else { 0 };
+    let (segments, notes) = summary_material(state, id)?;
     if let Some(free) = crate::guard::free_ram_bytes() {
-        if free < needed {
+        if free < crate::guard::MIN_FREE_RAM_FOR_SUMMARY {
             return Err(format!(
-                "Not enough free memory for this summary right now ({:.1} GB free, about {:.0} GB needed{}). Close some apps or tabs and try again.",
+                "Not enough free memory for this summary right now ({:.1} GB free, about {:.0} GB needed). Close some apps or tabs and try again.",
                 free as f64 / 1e9,
-                needed as f64 / 1e9,
-                if plan.large_context { " for a long meeting" } else { "" },
+                crate::guard::MIN_FREE_RAM_FOR_SUMMARY as f64 / 1e9,
             ));
         }
     }
@@ -457,9 +455,9 @@ async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<
         let _low = crate::guard::BackgroundPriority::new();
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
         let threads = (cores / 2).clamp(1, 4) as i32;
-        let _ = progress_app.emit("summary-progress", sa_summary::Progress { stage: "loading".into(), done: 0, total: 1 });
+        let _ = progress_app.emit("summary-progress", sa_summary::Progress::new("loading", 0, 1));
         let summarizer = sa_summary::Summarizer::load(&model_path, threads)?.with_speed_hint(hint);
-        let out = summarizer.summarize(&meeting.title, &transcript, notes.as_deref(), meeting.template.as_deref(), &cancel, &mut |p| {
+        let out = summarizer.summarize(&meeting.title, &model_lines(&segments), notes.as_deref(), meeting.template.as_deref(), &cancel, &mut |p| {
             let _ = progress_app.emit("summary-progress", p);
         });
         let speed = summarizer.measured_speed();
@@ -891,6 +889,8 @@ pub async fn rewrite_email(state: State<'_, AppState>, draft: String, tool: sa_s
 // ---------------------------------------------------------------------------------------------
 
 const SUMMARY_MAX_CHARS: usize = 60_000;
+/// Longest rewrite of the minutes (a two-hour meeting has about 2,500 tokens of topics).
+const REWRITE_MAX_TOKENS: usize = 5000;
 
 /// Saves the teacher's edited minutes.
 #[tauri::command(async)]
@@ -919,20 +919,26 @@ pub async fn rewrite_summary(
     if markdown.trim().is_empty() {
         return Err("There is no summary text to rewrite.".into());
     }
-    let prompt = email::summary_tool_prompt(tool, &markdown);
-    let before = markdown.clone();
+    // Exact quotes and the teacher's own notes are never reworded.
+    let (before, fixed) = sa_summary::sections::split_for_rewrite(&markdown);
+    if before.is_empty() {
+        return Err("Only exact quotes and your own notes are left, and those aren't reworded.".into());
+    }
+    let prompt = email::summary_tool_prompt(tool, &before);
     let hint = saved_speed(&state.app_data);
     // The rewrite is about as long as the minutes (shorter for Shorten): ~4 characters a token.
-    let expected = (markdown.len() / 4).max(50);
-    let _ = app.emit("summary-progress", sa_summary::Progress { stage: "loading".into(), done: 0, total: 1 });
+    let expected = (before.len() / 4).max(50);
+    let max_new = (expected * 3 / 2).clamp(900, REWRITE_MAX_TOKENS);
+    let _ = app.emit("summary-progress", sa_summary::Progress::new("loading", 0, 1));
     let out = with_model(&state, move |m, cancel| {
         m.set_speed_hint(hint);
-        m.write_with_progress(&prompt, 900, expected, EMAIL_TEMPERATURE, cancel, &mut |p| {
+        m.write_with_progress(&prompt, max_new, expected, EMAIL_TEMPERATURE, cancel, &mut |p| {
             let _ = app.emit("summary-progress", p);
         })
     })
     .await?;
     email::check_summary_rewrite(&before, &out)
+        .map(|new| if fixed.is_empty() { new } else { format!("{new}\n\n{fixed}") })
         .ok_or_else(|| "The model didn't keep all the sections, so your summary is unchanged. Try again or edit it by hand.".into())
 }
 

@@ -1,17 +1,17 @@
 //! SchoolScribe local meeting summaries: llama.cpp (via llama-cpp-2) running Gemma 4 E2B on the CPU.
 //!
 //! Light on the laptop: the model is loaded only for a summary and dropped afterwards (the caller
-//! owns `Summarizer`), thread count is capped by the caller, and long transcripts are summarised in
-//! chunks so the context (and its memory) stays small.
+//! owns `Summarizer`), thread count is capped by the caller, and meetings are read in short
+//! parts (see `sections`) so the context (and its memory) stays small.
 
 pub mod ask;
 pub mod prepare;
 pub mod estimate;
 mod meter;
 pub mod evidence;
-pub mod minutes;
 pub mod download;
 pub mod email;
+pub mod sections;
 pub mod templates;
 
 use std::num::NonZeroU32;
@@ -30,27 +30,13 @@ use serde::Serialize;
 
 pub const MODEL_FILE: &str = "gemma-4-E2B-it-Q4_K_M.gguf";
 /// The largest context any job may use. Each job gets only what it needs (prompt + answer, rounded
-/// up to `CTX_STEP`), because llama.cpp reserves memory for the whole window: short meetings,
-/// emails and Ask answers stay as light as before; only long meetings use the larger window.
+/// up to `CTX_STEP`), because llama.cpp reserves memory for the whole window: minutes and
+/// emails stay light; only long Ask questions and rewrites use more.
 const N_CTX_MAX: usize = 16_384;
 const CTX_STEP: usize = 1024;
-/// Context size of a typical short job (used to tell when a meeting needs more memory).
-pub(crate) const SMALL_CTX: usize = 8192;
 const N_BATCH: usize = 256; // smaller batches = smaller compute buffers (less RAM)
-/// Room for the final minutes (long staff meetings were being cut off at 800).
-pub(crate) const MAX_NEW_TOKENS: usize = 1400;
-/// The final prompt must fit in the context next to MAX_NEW_TOKENS (with a margin for the chat
-/// markers); longer material is condensed first.
-pub(crate) const FINAL_INPUT_TOKENS: usize = 14_500;
-const _: () = assert!(FINAL_INPUT_TOKENS + MAX_NEW_TOKENS + 200 <= N_CTX_MAX);
-/// Lower temperature for the final minutes: steadier, closer to the material.
-const MINUTES_TEMPERATURE: f32 = 0.2;
-/// Transcript tokens read in one pass (most 1–2 hour meetings); longer ones are chunked.
-pub(crate) const SINGLE_PASS_TOKENS: usize = 13_400;
-pub(crate) const CHUNK_TOKENS: usize = 3500;
-pub(crate) const NOTES_MAX_TOKENS: usize = 300; // 8 tagged bullets
-/// The teacher's typed notes sent with the final pass (longer notes are cut, with a marker).
-pub(crate) const TEACHER_NOTES_MAX_TOKENS: usize = 1000;
+/// Low temperature for minutes: steadier, closer to the transcript.
+const MINUTES_TEMPERATURE: f32 = 0.1;
 
 /// Context for a job: prompt + answer + a small margin, rounded up, never above `N_CTX_MAX`.
 /// None when it can't fit at all.
@@ -65,6 +51,9 @@ pub fn model_path(app_data: &Path) -> PathBuf {
 
 /// Shown to people: "Written by Gemma 4 E2B".
 pub const MODEL_DISPLAY: &str = "Gemma 4 E2B";
+
+/// On exported minutes nobody has edited yet (the app shows its own version of this line).
+pub const DRAFT_NOTICE: &str = "Draft written by AI. It can make mistakes: check it against the transcript before you share it.";
 
 /// Summaries written by an earlier version with the optional Qwen model keep their label.
 const OLD_QWEN_FILE: &str = "Qwen3.5-4B-Q4_K_M.gguf";
@@ -86,6 +75,15 @@ pub struct Progress {
     pub stage: String,
     pub done: u32,
     pub total: u32,
+    /// Which part of the meeting is being read (from 1), out of `parts`; 0 when it doesn't apply.
+    pub part: u32,
+    pub parts: u32,
+}
+
+impl Progress {
+    pub fn new(stage: &str, done: u32, total: u32) -> Self {
+        Self { stage: stage.into(), done, total, part: 0, parts: 0 }
+    }
 }
 
 fn backend() -> anyhow::Result<&'static LlamaBackend> {
@@ -109,8 +107,6 @@ pub struct Summarizer {
     speed_hint: std::sync::Mutex<estimate::Speed>,
 }
 
-/// Rough length of finished minutes, in tokens (for the progress bar).
-const TYPICAL_MINUTES_TOKENS: usize = 900;
 /// Emit a progress update every this many written tokens.
 const PROGRESS_EVERY: usize = 16;
 
@@ -159,96 +155,56 @@ impl Summarizer {
         })
     }
 
-    /// Markdown summary from the transcript plus the teacher's own notes (if any). Blocking;
+    /// Markdown minutes from the transcript and the teacher's own notes (see `sections`). Blocking;
     /// checks `cancel` between tokens.
     pub fn summarize(
         &self,
         title: &str,
-        transcript: &str,
+        lines: &[prepare::Line],
         notes: Option<&str>,
         template: Option<&str>,
         cancel: &AtomicBool,
         on_progress: &mut dyn FnMut(Progress),
     ) -> anyhow::Result<String> {
-        let transcript = transcript.trim();
         let count = |s: &str| self.count_tokens(s);
-        let notes = notes.map(str::trim).filter(|n| !n.is_empty()).map(|n| cut_to_tokens(n, TEACHER_NOTES_MAX_TOKENS, &count));
-        if transcript.is_empty() && notes.is_none() {
+        let notes = notes.map(str::trim).filter(|n| !n.is_empty());
+        let tpl = templates::by_id(template);
+        let mut source = sections::source_lines(lines);
+        let notes_only = source.is_empty();
+        if notes_only {
+            source = sections::note_lines(notes.unwrap_or(""));
+        }
+        if source.is_empty() {
             bail!("This meeting has no transcript or notes to summarise.");
         }
+        // Names the minutes may use even if this part of the meeting doesn't say them.
+        let speakers: std::collections::BTreeSet<&str> = lines.iter().filter_map(|l| l.speaker).collect();
+        let known = [title, notes.unwrap_or("")].into_iter().chain(speakers).collect::<Vec<_>>().join(" . ");
+        let parts = sections::split(&source, sections::SECTION_TOKENS, &count);
+        let texts: Vec<String> = parts.iter().map(|r| sections::text_of(&source[r.clone()])).collect();
+        let sizes: Vec<usize> = texts.iter().map(|t| count(t)).collect();
         {
             // Characters per token of this transcript, for later estimates.
             let mut s = self.stats.lock().unwrap();
-            s.chars += transcript.len();
-            s.char_tokens += count(transcript);
+            s.chars += texts.iter().map(String::len).sum::<usize>();
+            s.char_tokens += sizes.iter().sum::<usize>();
         }
-        let tpl = templates::by_id(template);
-        // The final prompt (rules, sections, notes, source) must leave room for the whole answer.
-        let fits = |source: &str, chunked: bool| {
-            count(&summary_prompt(title, source, chunked, notes.as_deref(), tpl, false)) <= FINAL_INPUT_TOKENS
-        };
-        let chunked = count(transcript) > SINGLE_PASS_TOKENS || !fits(transcript, false);
-        let mut meter_cell: Option<meter::Meter> = None;
-        let mut final_pass = 0;
-        let source = if !chunked {
-            transcript.to_string()
-        } else {
-            let chunks = split_by_tokens(transcript, CHUNK_TOKENS, &count);
-            let n = chunks.len();
-            let note_tokens = NOTES_MAX_TOKENS * 3 / 4;
-            let mut passes: Vec<meter::Pass> = chunks.iter().map(|c| meter::Pass { read: count(c) + 250, write: note_tokens }).collect();
-            let final_read = (n * note_tokens).min(FINAL_INPUT_TOKENS) + 1000 + notes.as_deref().map_or(0, &count);
-            passes.push(meter::Pass { read: final_read, write: TYPICAL_MINUTES_TOKENS });
-            meter_cell = Some(meter::Meter::new(self.hint(), passes));
-            let m = meter_cell.as_mut().unwrap();
-            let mut facts = Vec::new();
-            for (i, chunk) in chunks.iter().enumerate() {
-                let mut step = |r: usize, w: usize| on_progress(Progress { stage: "reading".into(), done: m.at(i, r, w), total: 1000 });
-                step(0, 0);
-                let (raw, _) = self.generate_full(&notes_prompt(title, chunk, i + 1, n), NOTES_MAX_TOKENS, 0.3, cancel, &mut step)?;
-                facts.extend(minutes::parse_notes(&strip_part_labels(&raw), chunk));
-            }
-            final_pass = n;
-            // Very long meetings: condense the notes again until the final prompt fits.
-            let mut rounds = 0;
-            while !fits(&minutes::routed(&facts), true) && rounds < 3 {
-                rounds += 1;
-                let joined = minutes::tagged_text(&facts);
-                let mut condensed = Vec::new();
-                for part in split_by_tokens(&joined, CHUNK_TOKENS, &count) {
-                    let raw = self.generate(&condense_prompt(title, &part), NOTES_MAX_TOKENS, cancel)?;
-                    condensed.extend(minutes::parse_notes(&strip_part_labels(&raw), &part));
-                }
-                facts = condensed;
-            }
-            let routed = minutes::routed(&facts);
-            if fits(&routed, true) {
-                routed
-            } else {
-                // Still too long after condensing: keep what fits rather than overflow the context.
-                let room = FINAL_INPUT_TOKENS.saturating_sub(count(&summary_prompt(title, "", true, notes.as_deref(), tpl, false)));
-                cut_to_tokens(&routed, room.saturating_sub(16), &count)
-            }
-        };
-        let mut meter = meter_cell.unwrap_or_else(|| {
-            let read = count(&summary_prompt(title, &source, chunked, notes.as_deref(), tpl, false));
-            meter::Meter::new(self.hint(), vec![meter::Pass { read, write: TYPICAL_MINUTES_TOKENS }])
-        });
-        let mut attempt = 0;
-        let (out, cut_short) = minutes::write_with_retry(|tight| {
-            // A retry after a cut-off holds the bar (its pass is past the plan).
-            let pass = final_pass + attempt;
-            attempt += 1;
+        let passes = sizes.iter().map(|&n| meter::Pass { read: n + sections::SECTION_OVERHEAD, write: estimate::typical_new(n) }).collect();
+        let mut meter = meter::Meter::new(self.hint(), passes);
+        let mut minutes = sections::Minutes::default();
+        let total = parts.len() as u32;
+        for (i, (range, text)) in parts.into_iter().zip(&texts).enumerate() {
             let mut step = |r: usize, w: usize| {
                 let stage = if w == 0 { "reading" } else { "writing" };
-                on_progress(Progress { stage: stage.into(), done: meter.at(pass, r, w), total: 1000 });
+                on_progress(Progress { part: i as u32 + 1, parts: total, ..Progress::new(stage, meter.at(i, r, w), 1000) });
             };
             step(0, 0);
-            let prompt = summary_prompt(title, &source, chunked, notes.as_deref(), tpl, tight);
-            self.generate_full(&prompt, MAX_NEW_TOKENS, MINUTES_TEMPERATURE, cancel, &mut step)
-        })?;
-        on_progress(Progress { stage: "writing".into(), done: 1000, total: 1000 });
-        Ok(minutes::finish(&out, cut_short, tpl))
+            let prompt = sections::prompt(text, tpl, notes_only);
+            let (raw, cut) = self.generate_full(&prompt, sections::SECTION_MAX_NEW, MINUTES_TEMPERATURE, cancel, &mut step)?;
+            minutes.add(&raw, cut, &source, range, &known);
+        }
+        on_progress(Progress::new("writing", 1000, 1000));
+        Ok(minutes.finish(tpl, notes))
     }
 
     /// llama.cpp's built-in (non-Jinja) template formatter doesn't know Gemma 4's markers, so fall
@@ -290,10 +246,6 @@ impl Summarizer {
         self.generate_with(user_text, max_new, temperature, cancel)
     }
 
-    fn generate(&self, user_text: &str, max_new: usize, cancel: &AtomicBool) -> anyhow::Result<String> {
-        self.generate_with(user_text, max_new, 0.3, cancel)
-    }
-
     fn generate_with(&self, user_text: &str, max_new: usize, temperature: f32, cancel: &AtomicBool) -> anyhow::Result<String> {
         Ok(self.generate_full(user_text, max_new, temperature, cancel, &mut |_, _| {})?.0)
     }
@@ -313,11 +265,11 @@ impl Summarizer {
         let mut meter = meter::Meter::new(self.hint(), vec![meter::Pass { read, write: expected_write.clamp(1, max_new) }]);
         let mut step = |r: usize, w: usize| {
             let stage = if w == 0 { "reading" } else { "writing" };
-            on_progress(Progress { stage: stage.into(), done: meter.at(0, r, w), total: 1000 });
+            on_progress(Progress::new(stage, meter.at(0, r, w), 1000));
         };
         step(0, 0);
         let out = self.generate_full(user_text, max_new, temperature, cancel, &mut step)?.0;
-        on_progress(Progress { stage: "writing".into(), done: 1000, total: 1000 });
+        on_progress(Progress::new("writing", 1000, 1000));
         Ok(out)
     }
 
@@ -412,115 +364,6 @@ impl Summarizer {
     }
 }
 
-const RULES: &str = "You write minutes for meetings in Australian schools. Use Australian English. \
-Only use facts stated in the material; never invent names, dates, diagnoses, opinions or agreement. Do not repeat \
-a fact across sections, except where a section asks for it (such as confirmed tasks in Action items). If a section has \
-nothing, use the fallback that section gives; otherwise write \"Not discussed.\"";
-
-/// Said before any automatic transcript: small models do better when told the input is noisy.
-/// Said for every meeting type: who "You" and "Speaker N" are.
-const SPEAKERS: &str = "\"You\" is the staff member who recorded the meeting. Labels like \"Speaker 3\" are voices, not \
-names: if a speaker is called by name, use the name and don't count them twice.";
-
-const MESSY: &str = "The transcript was made automatically by speech recognition, so it is messy: some \
-words are misheard and some lines are garbled or cut off. Skip anything you can't understand rather than \
-guessing, and never repeat an obviously misheard phrase.";
-
-/// Added on the retry after the minutes were cut short.
-const TIGHTER: &str = "\nBe brief so the minutes fit: one short line per bullet, at most 6 bullets in any section, \
-and only the most important points.";
-
-/// `tight`: the retry after a cut-off. Decisions and Action items are written first (see
-/// `minutes::writing_order`); the saved minutes are put back in the template's order.
-fn summary_prompt(title: &str, source: &str, chunked: bool, notes: Option<&str>, template: &templates::Template, tight: bool) -> String {
-    let note = if template.note.is_empty() { String::new() } else { format!("{}\n", template.note) };
-    let (anchor, teacher_notes) = match notes {
-        Some(n) => (
-            "\nThe teacher's notes are the main source: they are typed by a person and spelled correctly. Use \
-the transcript to add detail, and when the two differ (names, words, numbers), follow the notes.",
-            format!("Teacher's notes (main source):\n---\n{n}\n---\n\n"),
-        ),
-        None => ("", String::new()),
-    };
-    let (label, source) = if source.trim().is_empty() {
-        ("Transcript", "(no transcript)".to_string())
-    } else if chunked {
-        ("Facts taken from the transcript, grouped by kind (each group says where it may go)", source.to_string())
-    } else {
-        ("Transcript (\"speaker: what they said\")", source.to_string())
-    };
-    format!(
-        "{RULES}\n{MESSY}\n{SPEAKERS}{anchor}\n{note}\nThis is a {kind}. Write the minutes for the meeting \"{title}\" in \
-Markdown. Write only these headings, in this order, with no title or other heading before the first one:\n{sections}{tighter}\n\
-{teacher_notes}{label}:\n---\n{source}\n---",
-        kind = template.name.to_lowercase(),
-        sections = minutes::writing_order(template).iter().map(|(h, i)| format!("## {h}\n({i})\n")).collect::<String>(),
-        tighter = if tight { TIGHTER } else { "" },
-    )
-}
-
-/// Removes "Part 2:" / "**Part 3**" / "## Part 3 of 4" label lines a model may still write, so they
-/// can't leak into the minutes.
-fn strip_part_labels(text: &str) -> String {
-    text.lines().filter(|l| !is_part_label(l)).collect::<Vec<_>>().join("
-")
-}
-
-fn is_part_label(line: &str) -> bool {
-    let number = |w: &str| {
-        let w = w.trim_end_matches(':');
-        !w.is_empty() && w.chars().all(|c| c.is_ascii_digit())
-    };
-    let t = line.trim().trim_matches(|c: char| c == '*' || c == '#' || c == ':' || c.is_whitespace()).to_lowercase();
-    let Some(rest) = t.strip_prefix("part ") else { return false };
-    let w: Vec<&str> = rest.split_whitespace().collect();
-    match w.as_slice() {
-        [n] => number(n),
-        [n, "of", m] => number(n) && number(m),
-        _ => false,
-    }
-}
-
-/// The start of `text` within `max_tokens` (cut on a line or word boundary), marked if cut.
-fn cut_to_tokens(text: &str, max_tokens: usize, count: &dyn Fn(&str) -> usize) -> String {
-    if count(text) <= max_tokens {
-        return text.to_string();
-    }
-    let (mut out, mut used) = (String::new(), 0);
-    for word in text.split_inclusive(char::is_whitespace) {
-        used += count(word);
-        if used > max_tokens {
-            break;
-        }
-        out.push_str(word);
-    }
-    format!("{} […notes cut for length]", out.trim_end())
-}
-
-fn notes_prompt(title: &str, chunk: &str, part: usize, parts: usize) -> String {
-    format!(
-        "{MESSY}\n\nBelow is section {part} of {parts} of the transcript of the school meeting \"{title}\". \
-List what was discussed as short factual bullets. Start a bullet with a tag when one fits:\n\
-[agreed] something agreed or confirmed\n\
-[suggested] an idea or suggestion, including anything said with \"I think\", \"maybe\", \"could\" or \"should\"\n\
-[action: name] a task given to or taken on by that person; write [action: unassigned] if no one was named\n\
-[question] a question left open\n\
-Other facts have no tag. Only name a person who is named in the text. Include days, dates and numbers. \
-Skip anything unclear. At most 8 bullets. No headings, no introduction, and don't mention sections or parts.\n\
----\n{chunk}\n---"
-    )
-}
-
-/// Condenses tagged notes when there are too many for the final pass.
-fn condense_prompt(title: &str, notes: &str) -> String {
-    format!(
-        "These are notes from the school meeting \"{title}\". Merge related or repeated bullets into at most 8 \
-short bullets. Keep each bullet's tag ([agreed], [suggested], [action: name], [question]) exactly as it is, and \
-keep bullets without a tag untagged. Keep names, days, dates and numbers. Don't add anything new. No headings and \
-no introduction.\n---\n{notes}\n---"
-    )
-}
-
 fn gemma4_prompt(user_text: &str) -> String {
     format!("<bos><|turn>user\n{user_text}<turn|>\n<|turn>model\n")
 }
@@ -536,89 +379,9 @@ fn clean_output(text: &str) -> String {
     t.trim().to_string()
 }
 
-/// Splits on line boundaries into pieces of at most `max_tokens` (a single over-long line is its own piece).
-fn split_by_tokens(text: &str, max_tokens: usize, count: &dyn Fn(&str) -> usize) -> Vec<String> {
-    let mut chunks = Vec::new();
-    let mut cur = String::new();
-    let mut cur_tokens = 0;
-    // Break over-long lines into word groups first, so no single piece can exceed the budget.
-    let mut lines: Vec<String> = Vec::new();
-    for line in text.lines() {
-        if count(line) < max_tokens {
-            lines.push(line.to_string());
-            continue;
-        }
-        let mut piece = String::new();
-        for word in line.split_whitespace() {
-            if !piece.is_empty() && count(&piece) + count(word) + 1 >= max_tokens {
-                lines.push(std::mem::take(&mut piece));
-            }
-            if !piece.is_empty() {
-                piece.push(' ');
-            }
-            piece.push_str(word);
-        }
-        if !piece.is_empty() {
-            lines.push(piece);
-        }
-    }
-    for line in &lines {
-        let line = line.as_str();
-        let n = count(line) + 1;
-        if cur_tokens + n > max_tokens && !cur.is_empty() {
-            chunks.push(std::mem::take(&mut cur));
-            cur_tokens = 0;
-        }
-        cur.push_str(line);
-        cur.push('\n');
-        cur_tokens += n;
-    }
-    if !cur.trim().is_empty() {
-        chunks.push(cur);
-    }
-    chunks
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn splits_on_lines_within_budget() {
-        let text = (0..10).map(|i| format!("[00:{i:02}] word word word")).collect::<Vec<_>>().join("\n");
-        let count = |s: &str| s.split_whitespace().count();
-        let chunks = split_by_tokens(&text, 10, &count); // each line = 4 words + 1
-        assert_eq!(chunks.len(), 5);
-        assert!(chunks.iter().all(|c| c.lines().count() == 2));
-        assert_eq!(chunks.concat().lines().count(), 10);
-    }
-
-    #[test]
-    fn teacher_notes_go_into_the_prompt_and_are_capped() {
-        let t = templates::by_id(None);
-        let p = summary_prompt("Staff", "You: hello", false, Some("Ask Priya about buses"), t, false);
-        assert!(p.contains("Ask Priya about buses") && p.contains("You: hello"));
-        assert!(p.contains("main source") && p.find("Ask Priya").unwrap() < p.find("You: hello").unwrap(), "notes come first");
-        assert!(p.contains("messy"), "says the transcript is noisy");
-        let p = summary_prompt("Staff", "You: hello", false, None, t, false);
-        assert!(!p.contains("Teacher's notes") && !p.contains("main source"));
-        let p = summary_prompt("Staff", "- bus booked", true, None, t, false);
-        assert!(p.contains("Facts taken from the transcript"));
-        let p = summary_prompt("Staff", "", false, Some("Only notes"), t, false);
-        assert!(p.contains("(no transcript)") && p.contains("Only notes"));
-        let count = |s: &str| s.split_whitespace().count();
-        assert_eq!(cut_to_tokens("one two three", 5, &count), "one two three");
-        assert_eq!(cut_to_tokens("one two three four", 2, &count), "one two […notes cut for length]");
-    }
-
-    #[test]
-    fn part_labels_never_reach_the_final_pass() {
-        let joined = "Part 1:\n- Bus booked for Friday\n**Part 2**\n- Reports due 28th\n## Part 3 of 4\n- Party is part 2 of the plan";
-        let out = strip_part_labels(joined);
-        assert_eq!(out, "- Bus booked for Friday\n- Reports due 28th\n- Party is part 2 of the plan");
-        let n = notes_prompt("Staff", "You: hi", 2, 3);
-        assert!(n.contains("At most 8 bullets") && n.contains("Skip anything unclear"));
-    }
 
     #[test]
     fn written_by_labels() {
@@ -633,44 +396,9 @@ mod tests {
         assert_eq!(ctx_size(500, 600), Some(2048));
         assert_eq!(ctx_size(5000, 1400), Some(7168));
         assert_eq!(ctx_size(12_000, 1400), Some(14_336));
-        assert_eq!(ctx_size(FINAL_INPUT_TOKENS + 100, MAX_NEW_TOKENS), Some(N_CTX_MAX));
         assert_eq!(ctx_size(16_000, 1400), None);
-        // The chunk passes keep small contexts.
-        assert!(ctx_size(CHUNK_TOKENS + 400, NOTES_MAX_TOKENS).unwrap() <= 5120);
-    }
-
-    #[test]
-    fn final_prompt_writes_decisions_first_and_tightens_on_retry() {
-        let t = templates::by_id(Some("staff"));
-        let p = summary_prompt("Staff", "You: hi", false, None, t, false);
-        assert!(p.find("## Decisions").unwrap() < p.find("## Overview").unwrap());
-        assert!(p.find("## Action items").unwrap() < p.find("## Key points").unwrap());
-        assert!(!p.contains("Be brief so the minutes fit"));
-        assert!(summary_prompt("Staff", "You: hi", false, None, t, true).contains("Be brief so the minutes fit"));
-        assert!(t.sections_prompt().contains("At most 10 topics"));
-        let n = notes_prompt("Staff", "You: hi", 1, 2);
-        assert!(n.contains("[agreed]") && n.contains("[action: unassigned]") && n.contains("[question]"));
-        assert!(condense_prompt("Staff", "- [agreed] x").contains("exactly as it is"));
-    }
-
-    #[test]
-    fn staff_template_says_what_each_section_holds() {
-        let t = templates::by_id(Some("staff"));
-        let p = t.sections_prompt();
-        assert!(p.contains("**bold**") && p.contains("keep days, dates"));
-        assert!(p.contains("\"I think\"") && p.contains("also stay in Action items"));
-        assert!(p.contains("Name a person only if the task was given to them"));
-        assert!(templates::by_id(Some("parent-teacher")).sections_prompt().contains("**School** or **Family**"));
-        assert!(summary_prompt("Staff", "You: hi", false, None, t, false).contains("\"Speaker 3\" are voices"));
-        // Every template: meaningful guidance for every section, and real-decision wording where used.
-        for t in templates::TEMPLATES {
-            for (heading, guide) in t.sections {
-                assert!(guide.len() >= 20, "{} / {heading}: guidance too thin", t.id);
-            }
-            if let Some((_, g)) = t.sections.iter().find(|(h, _)| *h == "Decisions") {
-                assert!(g.contains("\"I think\""), "{}", t.id);
-            }
-        }
+        // Each part of a meeting keeps a small context.
+        assert!(ctx_size(sections::SECTION_TOKENS + 400, sections::SECTION_MAX_NEW).unwrap() <= 4096);
     }
 
     #[test]
@@ -770,6 +498,26 @@ plain"), vec![(Some(65_000), Some("You"), "hi"), (None, None, "plain")]);
         }
     }
 
+    /// Prompt experiments: runs every *.prompt file in SA_PROMPTS and writes *.out next to it.
+    #[test]
+    #[ignore]
+    fn integration_prompts() {
+        let s = Summarizer::load(Path::new(&std::env::var("SA_SUMMARY_MODEL").expect("SA_SUMMARY_MODEL")), 4).unwrap();
+        let max_new = std::env::var("SA_MAX_NEW").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
+        let mut files: Vec<PathBuf> = std::fs::read_dir(std::env::var("SA_PROMPTS").expect("SA_PROMPTS"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "prompt"))
+            .collect();
+        files.sort();
+        for f in files {
+            let t = std::time::Instant::now();
+            let (out, cut) = s.generate_full(&std::fs::read_to_string(&f).unwrap(), max_new, 0.1, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+            println!("{} {:.0}s cut={cut}", f.file_name().unwrap().to_string_lossy(), t.elapsed().as_secs_f32());
+            std::fs::write(f.with_extension("out"), out).unwrap();
+        }
+    }
+
     /// Experimental evidence-row minutes. Needs SA_SUMMARY_MODEL, SA_TRANSCRIPT ("[mm:ss] Speaker: text"
     /// lines), optional SA_NOTES. Prints the raw rows, the checks and the rendered minutes.
     #[test]
@@ -791,28 +539,38 @@ plain"), vec![(Some(65_000), Some("You"), "hi"), (None, None, "plain")]);
         println!("--- {:.1}s\n{md}", t.elapsed().as_secs_f32());
     }
 
-    /// Needs the model: SA_SUMMARY_MODEL=<path to gguf>, SA_TRANSCRIPT=<txt file>.
+    /// Writes the minutes of every "<name>@<template>.txt" in SA_MEETINGS to a .md next to it
+    /// (made-up meetings: scripts/minutes-eval/holdout.py).
     #[test]
     #[ignore]
-    fn integration_summarize() {
-        let model = std::env::var("SA_SUMMARY_MODEL").expect("SA_SUMMARY_MODEL");
-        let raw = std::fs::read_to_string(std::env::var("SA_TRANSCRIPT").expect("SA_TRANSCRIPT")).unwrap();
-        // Lines like "[00:05] Speaker 2: text", prepared the way the app does it.
-        let parsed = parse_test_transcript(&raw);
-        let lines: Vec<prepare::Line> = parsed.iter().map(|&(start_ms, speaker, text)| prepare::Line { start_ms, speaker, text }).collect();
-        let text = prepare::transcript_for_model(&lines);
-        println!("raw {} chars -> prepared {} chars", raw.len(), text.len());
-        let notes = std::env::var("SA_NOTES").ok().map(|p| std::fs::read_to_string(p).unwrap());
-        let t = std::time::Instant::now();
-        let s = Summarizer::load(Path::new(&model), 4).unwrap();
-        let shown = s.format_prompt("hello").unwrap();
-        println!("chat format starts: {:?}", &shown[..shown.len().min(60)]);
-        let out = s
-            .summarize(&std::env::var("SA_TITLE").unwrap_or("Staff meeting".into()), &text, notes.as_deref(), std::env::var("SA_TEMPLATE").ok().as_deref(), &AtomicBool::new(false), &mut |p| println!("{p:?}"))
-            .unwrap();
-        println!("--- {:.1}s\n{out}", t.elapsed().as_secs_f32());
+    fn integration_minutes() {
+        let s = Summarizer::load(Path::new(&std::env::var("SA_SUMMARY_MODEL").expect("SA_SUMMARY_MODEL")), 4).unwrap();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(std::env::var("SA_MEETINGS").expect("SA_MEETINGS"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+            .collect();
+        files.sort();
+        for f in files {
+            let raw = std::fs::read_to_string(&f).unwrap();
+            let parsed = parse_test_transcript(&raw);
+            let lines: Vec<prepare::Line> = parsed.iter().map(|&(start_ms, speaker, text)| prepare::Line { start_ms, speaker, text }).collect();
+            let name = f.file_stem().unwrap().to_string_lossy().into_owned();
+            let template = name.split_once('@').map(|(_, t)| t);
+            let estimate = estimate::plan(sections::text_of(&sections::source_lines(&lines)).len(), estimate::Speed::default());
+            let t = std::time::Instant::now();
+            let mut last = (0, 0);
+            let md = s
+                .summarize("Meeting", &lines, None, template, &AtomicBool::new(false), &mut |p| {
+                    assert!(p.done >= last.0, "progress never goes back");
+                    last = (p.done, p.parts.max(last.1));
+                })
+                .unwrap();
+            assert_eq!(last.0, 1000);
+            println!("{name}: {:.0}s, {} parts, estimated {estimate:?}", t.elapsed().as_secs_f32(), last.1);
+            assert!(md.contains(sections::TASKS_HEADING));
+            std::fs::write(f.with_extension("md"), md).unwrap();
+        }
         println!("measured speed: {:?}", s.measured_speed());
-        println!("estimate (default speed): {:?}", estimate::plan(text.len(), notes.as_deref().map_or(0, str::len), estimate::Speed::default()));
-        assert!(out.contains("## Overview"));
     }
 }

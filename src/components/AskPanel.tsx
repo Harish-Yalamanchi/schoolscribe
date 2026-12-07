@@ -112,7 +112,7 @@ export function AskPanel({ meetingId, onOpenSource }: { meetingId: string | null
       </h2>
       <p className="mb-3 text-xs text-muted">
         Answered by the summary model on this laptop from the transcript, your notes and the minutes
-        {meetingId ? "" : " of every meeting still kept"}. Numbers point to the sources; check anything important.
+        {meetingId ? "" : " of every meeting still kept"}. AI can make mistakes: numbers point to the sources, so check anything important.
       </p>
       <form
         className="flex gap-2"

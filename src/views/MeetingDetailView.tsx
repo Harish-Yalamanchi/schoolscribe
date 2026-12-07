@@ -75,24 +75,31 @@ export function MeetingDetailView({
     };
   }, [id]);
 
-  /** Scrolls to a source and highlights it for a moment. */
-  const jumpTo = (src: AskSource) => {
-    let target: string | null = null;
-    setTab(src.kind === "notes" ? "notes" : src.kind === "summary" ? "summary" : "transcript");
-    if (src.kind === "notes") target = "notes-section";
-    else if (src.kind === "summary") target = "summary-section";
-    else if (src.startMs !== null) {
-      let best: SegmentRow | undefined;
-      for (const seg of segments) if (seg.startMs <= src.startMs) best = seg;
-      target = `seg-${(best ?? segments[0])?.id}`;
-    }
-    if (!target) return;
-    const goal = target;
+  /** Scrolls to an element (once its tab shows) and highlights it for a moment. */
+  const flashAt = (goal: string) => {
     setFlash(goal);
-    // Wait a frame for the tab to show before scrolling.
     window.setTimeout(() => document.getElementById(goal)?.scrollIntoView({ behavior: "smooth", block: "center" }), 30);
     window.clearTimeout(flashTimer.current);
     flashTimer.current = window.setTimeout(() => setFlash(null), 2500);
+  };
+
+  /** Opens the transcript at the line being said at `ms`. Times in the minutes are whole seconds, so a
+   *  line starting later in that second counts too. */
+  const jumpToTime = (ms: number, slack = 999) => {
+    setTab("transcript");
+    let best: SegmentRow | undefined;
+    for (const seg of segments) if (seg.startMs <= ms + slack) best = seg;
+    const goal = best ?? segments[0];
+    if (goal) flashAt(`seg-${goal.id}`);
+  };
+
+  /** Opens a source from an Ask answer. */
+  const jumpTo = (src: AskSource) => {
+    if (src.kind === "notes" || src.kind === "summary") {
+      setTab(src.kind);
+      flashAt(`${src.kind}-section`);
+    } else if (src.startMs !== null) jumpToTime(src.startMs, 0);
+    else setTab("transcript");
   };
   const flashCls = (key: string) => (flash === key ? "rounded-xl ring-2 ring-primary ring-offset-2 ring-offset-bg" : "");
 
@@ -309,6 +316,8 @@ export function MeetingDetailView({
                 summary={summary}
                 hasTranscript={segments.length > 0 || notes.trim() !== ""}
                 onSummary={setSummary}
+                onTime={segments.length > 0 ? (ms) => jumpToTime(ms) : undefined}
+                edited={writtenBy === "Edited by you"}
                 autoStart={autoSummarize && !summary && (segments.length > 0 || notes.trim() !== "")}
               />
               {writtenBy && <p className="-mt-3 mb-5 px-1 text-xs text-muted">{writtenBy} · on this computer</p>}

@@ -1,0 +1,14 @@
+Below is part of a meeting, written down by speech recognition, so some words are wrong. Write minutes for this part.
+
+First write one line for each topic, at most 5:
+TOPIC: **short title** — one or two plain sentences with what was said about it, including days, numbers and problems. If something was only an idea, say it was suggested. If an idea was turned down, say so.
+
+Then copy the exact words where someone took on a job or the group settled something, at most 4:
+SAID: "exact words from the transcript"
+
+Leave out greetings, jokes, gossip and anything that doesn't make sense. Don't guess who was speaking. If nobody took on a job, write no SAID lines.
+
+Transcript:
+---
+{chunk}
+---
