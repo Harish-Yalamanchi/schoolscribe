@@ -74,6 +74,11 @@ if (args["pub-date"]) {
 
 const platforms = {};
 for (const [platform, { file, sigArg }] of Object.entries(ASSETS)) {
+  // Without the Mac update files (see docs/RELEASING.md) only Windows copies are offered the update.
+  if (sigArg === "mac-sig" && args[sigArg] === undefined) {
+    console.warn("no --mac-sig: Mac copies won't be offered this update");
+    continue;
+  }
   platforms[platform] = {
     signature: readSignature(args[sigArg], sigArg),
     url: `${REPO}/v${version}/${file}`,

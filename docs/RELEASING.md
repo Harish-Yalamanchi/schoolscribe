@@ -40,7 +40,8 @@ each signature, which the app requires (`requireSignedVersion`).
 
 3. **Mac:** GitHub → Actions → "Mac build (Apple Silicon)" → Run workflow. Download the run's
    artifact; it contains `SchoolScribe_<version>_aarch64.dmg`, `SchoolScribe.app.tar.gz` and
-   `SchoolScribe.app.tar.gz.sig`. (If the `.tar.gz` is missing, the updater secrets aren't set.)
+   `SchoolScribe.app.tar.gz.sig`. (If the `.tar.gz` is missing, the updater secrets aren't set. Leave out
+   `--mac-sig` in step 5 then: Mac copies are not offered the update and need the `.dmg`.)
 
 4. **Rename to the fixed names** (the README buttons and `latest.json` use them; renaming doesn't
    affect the signatures):
