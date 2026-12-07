@@ -76,8 +76,8 @@ other people on a Teams or Zoom call.
 - **Types the meeting as people speak.** On Teams or Zoom calls, it marks lines as **You** and
   **Others**.
 - **Your notes, right there.** Type notes beside the live transcript; they are kept with the meeting.
-- **Writes draft minutes**: what was discussed, and possible tasks and decisions in people's own words
-  for you to confirm. Click a time to see that moment in the transcript. You can edit them, shorten
+- **Writes draft minutes**: decisions, action items and short key points grouped by topic, for you to
+  confirm. Click a time to see that moment in the transcript. You can edit them, shorten
   them, or make them more formal. **AI can make mistakes, so check the minutes before you share them.**
 - **Who said what.** It tells voices apart and suggests names it heard, like "Hi, I'm Priya", for you
   to confirm.

@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::sections::{SECTION_OVERHEAD, SECTION_TOKENS, SECTION_TYPICAL_NEW};
+use crate::sections::{FACT_TOKENS, GROUP_OVERHEAD, PART_OVERHEAD, PART_TYPICAL_NEW, part_tokens};
 
 /// Measured on this computer (tokens per second), plus how many characters make a token.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -46,17 +46,18 @@ pub struct Plan {
     pub seconds: u64,
 }
 
-/// What a part of `tokens` usually takes to write: a short part has less to say.
-pub(crate) fn typical_new(tokens: usize) -> usize {
-    (tokens / 2).clamp(150, SECTION_TYPICAL_NEW)
+/// Points left to group by topic from `parts` parts (the rest are decisions, actions and repeats).
+pub(crate) fn typical_points(parts: usize) -> usize {
+    parts * 5 / 2
 }
 
 /// `chars`: the text the model will read.
 pub fn plan(chars: usize, speed: Speed) -> Plan {
     let t = (chars as f64 / speed.chars_per_token).ceil() as usize;
-    let parts = t.div_ceil(SECTION_TOKENS).max(1);
-    let read = t + parts * SECTION_OVERHEAD;
-    let write = parts * typical_new(t / parts);
+    let parts = t.div_ceil(part_tokens(t)).max(1);
+    let grouped = typical_points(parts) * FACT_TOKENS;
+    let read = t + parts * PART_OVERHEAD + grouped + GROUP_OVERHEAD;
+    let write = parts * PART_TYPICAL_NEW + grouped;
     let secs = LOAD_SECS + read as f64 / speed.read_tps + write as f64 / speed.write_tps;
     Plan { parts, seconds: secs.round() as u64 }
 }
@@ -68,12 +69,10 @@ mod tests {
     #[test]
     fn time_grows_with_the_meeting() {
         let short = plan(6_000, Speed::default());
-        assert_eq!(short.parts, 1);
-        assert!(short.seconds < 2 * 60 + 10, "{short:?}");
-        // The 100-minute test meeting (~51,000 characters) took about 775 s.
+        assert!(short.parts > 1 && short.seconds < 5 * 60 + 30, "{short:?}");
         let long = plan(51_000, Speed::default());
-        assert_eq!(long.parts, 8);
-        assert!((650..850).contains(&long.seconds), "{long:?}");
+        assert_eq!(long.parts, 19);
+        assert!((12 * 60..17 * 60).contains(&long.seconds), "{long:?}");
     }
 
     #[test]

@@ -919,10 +919,10 @@ pub async fn rewrite_summary(
     if markdown.trim().is_empty() {
         return Err("There is no summary text to rewrite.".into());
     }
-    // Exact quotes and the teacher's own notes are never reworded.
-    let (before, fixed) = sa_summary::sections::split_for_rewrite(&markdown);
+    // Decisions, action items and the teacher's own notes are never reworded.
+    let (top, before, bottom) = sa_summary::sections::split_for_rewrite(&markdown);
     if before.is_empty() {
-        return Err("Only exact quotes and your own notes are left, and those aren't reworded.".into());
+        return Err("Only decisions, action items and your own notes are left, and those aren't reworded.".into());
     }
     let prompt = email::summary_tool_prompt(tool, &before);
     let hint = saved_speed(&state.app_data);
@@ -938,7 +938,7 @@ pub async fn rewrite_summary(
     })
     .await?;
     email::check_summary_rewrite(&before, &out)
-        .map(|new| if fixed.is_empty() { new } else { format!("{new}\n\n{fixed}") })
+        .map(|new| [top, new, bottom].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n"))
         .ok_or_else(|| "The model didn't keep all the sections, so your summary is unchanged. Try again or edit it by hand.".into())
 }
 

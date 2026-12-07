@@ -16,7 +16,16 @@ statement in other words, and some mistakes match no pattern.
 |---|---|
 | First version: at most 5 topics a part | 55 |
 | Shipped in 0.8.0: at most 8 topics, plus plain offers found by code | 61 |
+| 0.9.0: at most 5 facts from shorter parts, grouped by topic | 57 |
 
 The second version was changed after seeing the first result, so 61 is not a score on unseen meetings.
 Real mistakes left in those minutes include a closing time given as the next meeting's start, and
 "nobody answered question four" when three students did.
+
+0.9.0 finds 65 of 73 on the nine meetings in `meetings.py` (0.8.0: 63), so 122 of 141 in all (0.8.0: 124), in
+7 to 11 short bullets a meeting. These meetings are far denser than real ones. Eight of them joined into one long
+meeting give 60 of 95, because longer meetings are read in larger parts. The wording was chosen with these
+meetings, so none of this is a score on unseen ones.
+
+Real mistakes left in the 0.9.0 minutes: "nobody answered question four" (three students did), a motion "lost
+because the caretaker won't do weekends" (it was lost on the vote), and some misheard names not marked.

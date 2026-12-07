@@ -1,5 +1,5 @@
 //! The kinds of meetings schools hold: the heading over the topics, and what the model should cover.
-//! Every kind also gets "Possible tasks and decisions (please confirm)" (see `sections`).
+//! Every kind also gets Decisions and Action items (see `sections`).
 
 use serde::Serialize;
 
@@ -15,6 +15,9 @@ pub struct Template {
     /// One sentence telling the model what this kind of meeting should cover ("" = any topic).
     #[serde(skip)]
     pub focus: &'static str,
+    /// The meeting is about one student, so the minutes use their name. Other meetings leave students' names out.
+    #[serde(skip)]
+    pub about_student: bool,
 }
 
 pub const DEFAULT_TEMPLATE: &str = "staff";
@@ -23,9 +26,10 @@ pub static TEMPLATES: &[Template] = &[
     Template {
         id: "staff",
         name: "Staff meeting",
-        description: "Whole-staff or team meeting: what was discussed, and possible tasks and decisions.",
+        description: "Whole-staff or team meeting: decisions, action items and key points by topic.",
         heading: "Key points",
         focus: "",
+        about_student: false,
     },
     Template {
         id: "parent-teacher",
@@ -33,6 +37,7 @@ pub static TEMPLATES: &[Template] = &[
         description: "Conversation with a parent or carer about a student's learning and wellbeing.",
         heading: "What was discussed",
         focus: "It is a parent–teacher meeting: cover the student's strengths, each concern, and what the school and the family said they would do.",
+        about_student: true,
     },
     Template {
         id: "wellbeing",
@@ -40,6 +45,7 @@ pub static TEMPLATES: &[Template] = &[
         description: "Student support group, wellbeing or case meeting.",
         heading: "Situation and supports",
         focus: "It is a student support meeting: cover what was reported, what is going well, and each support that was talked about. Use neutral words.",
+        about_student: true,
     },
     Template {
         id: "learning-plan",
@@ -47,6 +53,7 @@ pub static TEMPLATES: &[Template] = &[
         description: "Review of a student's individual learning or education plan and adjustments.",
         heading: "Goals and supports reviewed",
         focus: "It is a review of a student's learning plan: cover each goal and its progress, and each support or change that was talked about. Use neutral words.",
+        about_student: true,
     },
     Template {
         id: "department",
@@ -54,6 +61,7 @@ pub static TEMPLATES: &[Template] = &[
         description: "Learning area meeting about curriculum, assessment and planning.",
         heading: "Curriculum and planning",
         focus: "",
+        about_student: false,
     },
     Template {
         id: "leadership",
@@ -61,6 +69,7 @@ pub static TEMPLATES: &[Template] = &[
         description: "School leadership meeting about strategy, operations and risks.",
         heading: "Items discussed",
         focus: "",
+        about_student: false,
     },
     Template {
         id: "plc",
@@ -68,6 +77,7 @@ pub static TEMPLATES: &[Template] = &[
         description: "Professional learning community or teacher collaboration meeting.",
         heading: "Evidence and strategies",
         focus: "It is a professional learning meeting: cover the results people shared, with their numbers, and the teaching strategies talked about.",
+        about_student: false,
     },
     Template {
         id: "council",
@@ -75,6 +85,7 @@ pub static TEMPLATES: &[Template] = &[
         description: "Formal committee or school council meeting.",
         heading: "Business discussed",
         focus: "It is a formal committee meeting: cover apologies, each item of business, and each motion and whether it was carried.",
+        about_student: false,
     },
 ];
 

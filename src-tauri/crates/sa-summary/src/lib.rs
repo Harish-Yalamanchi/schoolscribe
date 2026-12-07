@@ -71,7 +71,7 @@ pub fn written_by(stored: &str) -> String {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
-    /// "loading" | "reading" | "writing"
+    /// "loading" | "reading" | "grouping" | "writing"
     pub stage: String,
     pub done: u32,
     pub total: u32,
@@ -180,7 +180,8 @@ impl Summarizer {
         // Names the minutes may use even if this part of the meeting doesn't say them.
         let speakers: std::collections::BTreeSet<&str> = lines.iter().filter_map(|l| l.speaker).collect();
         let known = [title, notes.unwrap_or("")].into_iter().chain(speakers).collect::<Vec<_>>().join(" . ");
-        let parts = sections::split(&source, sections::SECTION_TOKENS, &count);
+        let total: usize = source.iter().map(|l| count(&l.text) + 1).sum();
+        let parts = sections::split(&source, sections::part_tokens(total), &count);
         let texts: Vec<String> = parts.iter().map(|r| sections::text_of(&source[r.clone()])).collect();
         let sizes: Vec<usize> = texts.iter().map(|t| count(t)).collect();
         {
@@ -189,19 +190,34 @@ impl Summarizer {
             s.chars += texts.iter().map(String::len).sum::<usize>();
             s.char_tokens += sizes.iter().sum::<usize>();
         }
-        let passes = sizes.iter().map(|&n| meter::Pass { read: n + sections::SECTION_OVERHEAD, write: estimate::typical_new(n) }).collect();
+        let mut passes: Vec<meter::Pass> =
+            sizes.iter().map(|&n| meter::Pass { read: n + sections::PART_OVERHEAD, write: sections::PART_TYPICAL_NEW }).collect();
+        let grouped = estimate::typical_points(parts.len()) * sections::FACT_TOKENS;
+        passes.push(meter::Pass { read: grouped + sections::GROUP_OVERHEAD, write: grouped });
         let mut meter = meter::Meter::new(self.hint(), passes);
         let mut minutes = sections::Minutes::default();
         let total = parts.len() as u32;
         for (i, (range, text)) in parts.into_iter().zip(&texts).enumerate() {
             let mut step = |r: usize, w: usize| {
-                let stage = if w == 0 { "reading" } else { "writing" };
-                on_progress(Progress { part: i as u32 + 1, parts: total, ..Progress::new(stage, meter.at(i, r, w), 1000) });
+                on_progress(Progress { part: i as u32 + 1, parts: total, ..Progress::new("reading", meter.at(i, r, w), 1000) });
             };
             step(0, 0);
             let prompt = sections::prompt(text, tpl, notes_only);
-            let (raw, cut) = self.generate_full(&prompt, sections::SECTION_MAX_NEW, MINUTES_TEMPERATURE, cancel, &mut step)?;
-            minutes.add(&raw, cut, &source, range, &known);
+            let (raw, cut) = self.generate_full(&prompt, sections::PART_MAX_NEW, MINUTES_TEMPERATURE, cancel, &mut step)?;
+            minutes.add(&raw, cut, &source[range], &known);
+        }
+        on_progress(Progress::new("grouping", meter.at(total as usize, 0, 0), 1000));
+        for prompt in minutes.misheard_prompts() {
+            let (raw, _) = self.generate_full(&prompt, sections::MISHEARD_MAX_NEW, MINUTES_TEMPERATURE, cancel, &mut |_, _| {})?;
+            minutes.mark_misheard(&raw);
+        }
+        // Very long meetings are grouped in batches; the bar holds still for any after the first.
+        for (i, prompt) in minutes.group_prompts().into_iter().enumerate() {
+            let mut step = |r: usize, w: usize| on_progress(Progress::new("grouping", meter.at(total as usize + i, r, w), 1000));
+            step(0, 0);
+            let max_new = count(&prompt) * 3 / 2;
+            let (raw, cut) = self.generate_full(&prompt, max_new, MINUTES_TEMPERATURE, cancel, &mut step)?;
+            minutes.group(i, &raw, cut);
         }
         on_progress(Progress::new("writing", 1000, 1000));
         Ok(minutes.finish(tpl, notes))
@@ -398,7 +414,7 @@ mod tests {
         assert_eq!(ctx_size(12_000, 1400), Some(14_336));
         assert_eq!(ctx_size(16_000, 1400), None);
         // Each part of a meeting keeps a small context.
-        assert!(ctx_size(sections::SECTION_TOKENS + 400, sections::SECTION_MAX_NEW).unwrap() <= 4096);
+        assert!(ctx_size(sections::part_tokens(100_000) + 600, sections::PART_MAX_NEW).unwrap() <= 2048);
     }
 
     #[test]
@@ -568,7 +584,7 @@ plain"), vec![(Some(65_000), Some("You"), "hi"), (None, None, "plain")]);
                 .unwrap();
             assert_eq!(last.0, 1000);
             println!("{name}: {:.0}s, {} parts, estimated {estimate:?}", t.elapsed().as_secs_f32(), last.1);
-            assert!(md.contains(sections::TASKS_HEADING));
+            assert!(md.contains(sections::ACTIONS_HEADING));
             std::fs::write(f.with_extension("md"), md).unwrap();
         }
         println!("measured speed: {:?}", s.measured_speed());

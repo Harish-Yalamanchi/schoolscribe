@@ -82,6 +82,7 @@ fn is_nothing(t: &str) -> bool {
     matches!(t.as_str(), "not discussed" | "none" | "n/a" | "nothing to report")
         || t.starts_with("none found. check the transcript")
         || t.starts_with("no clear topics were found")
+        || t.starts_with("no other points were found")
 }
 
 const BODY_RULES: &str = "Use ONLY the notes. Do not add facts, names, dates, numbers or promises that are not in the notes. \

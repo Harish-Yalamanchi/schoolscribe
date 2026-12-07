@@ -98,7 +98,7 @@ export function EmailCard({ meetingId, summary, segments }: { meetingId: string;
   };
 
   const insertActions = () => {
-    const actions = points.filter((p) => /action|possible tasks/i.test(p.section));
+    const actions = points.filter((p) => /^(action items|possible tasks)/i.test(p.section));
     const list = (actions.length ? actions : points.filter((p) => ticked.has(p.id))).map((p) => `- ${p.text}`);
     if (list.length === 0) return toast.error("The minutes have no tasks.");
     const el = area.current;
@@ -218,7 +218,7 @@ export function EmailCard({ meetingId, summary, segments }: { meetingId: string;
                 {busy === `${t.label}…` ? `${t.label}…` : t.label}
               </Button>
             ))}
-            <Button disabled={busy !== null} onClick={insertActions} title="Adds the possible tasks from the minutes, word for word (no AI)">
+            <Button disabled={busy !== null} onClick={insertActions} title="Adds the action items from the minutes as they are (no AI)">
               <ListChecks className="size-4" aria-hidden />Insert tasks
             </Button>
           </div>

@@ -188,7 +188,7 @@ if __name__ == "__main__":
             md = open(f"{d}/{k}.md", encoding="utf-8").read()
             low = md.lower()
             miss = [p for p in m["facts"] if not re.search(p, low)]
-            topics = [l for l in low.split("## possible tasks")[0].splitlines() if l.startswith("- ")]
+            topics = [l for l in low.splitlines() if l.startswith("- ")]
             bad = [l for l in topics if any(re.search(p, l) for p in m["bad"])]
             got += len(m["facts"]) - len(miss)
             total += len(m["facts"])

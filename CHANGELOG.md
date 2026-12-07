@@ -2,6 +2,23 @@
 
 All notable changes to SchoolScribe. Versions follow [semantic versioning](https://semver.org/).
 
+## [0.9.0] — 8 December 2026
+
+### Changed
+- **Key points are grouped by topic,** with repeats joined and up to three points under each topic.
+  Anything that doesn't fit goes under "Other points", so nothing is dropped.
+- **Decisions and Action items are back,** written as short sentences instead of quotes. Something is
+  listed there only when people's own words in the transcript support it. When nobody is named, it says
+  "owner not confirmed".
+- **Less noise:** SchoolScribe picks at most five facts from each short part of the meeting, and is told to
+  leave out small talk, staff's private lives and, except in meetings about one student, students' names.
+- **Words that look misheard are kept as they were heard** and marked "please check", not guessed at.
+- Shorten / More formal / Fix clarity never reword decisions, action items or your own notes.
+
+### Known limits
+- Not every misheard word is noticed, and a student's name can still slip through.
+- The minutes can still get a meaning wrong. Check them before sharing.
+
 ## [0.8.0] — 7 December 2026
 
 ### Changed

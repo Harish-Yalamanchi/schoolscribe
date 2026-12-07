@@ -62,7 +62,7 @@ export function SummaryMarkdown({ markdown, onTime }: { markdown: string; onTime
       continue;
     }
     flush();
-    const heading = line.match(/^#{1,4}\s+(.*)$/);
+    const heading = line.match(/^(#{1,4})\s+(.*)$/);
     const notice = line.match(/^>\s*(.*)$/);
     if (notice) {
       // "This summary was cut short" (or another quoted note): a warning, not part of the minutes.
@@ -76,7 +76,13 @@ export function SummaryMarkdown({ markdown, onTime }: { markdown: string; onTime
         </p>,
       );
     } else if (heading) {
-      blocks.push(<h3 key={blocks.length} className="mb-1.5 mt-4 text-sm font-semibold first:mt-0">{heading[1]}</h3>);
+      blocks.push(
+        heading[1].length > 2 ? (
+          <h4 key={blocks.length} className="mb-1 mt-3 text-[15px] font-medium">{heading[2]}</h4>
+        ) : (
+          <h3 key={blocks.length} className="mb-1.5 mt-5 text-base font-semibold first:mt-0">{heading[2]}</h3>
+        ),
+      );
     } else {
       blocks.push(<p key={blocks.length} className="mb-3">{renderInline(line)}</p>);
     }
@@ -88,6 +94,7 @@ export function SummaryMarkdown({ markdown, onTime }: { markdown: string; onTime
 const STAGE: Record<string, string> = {
   loading: "Loading the summary model…",
   reading: "Reading the transcript…",
+  grouping: "Grouping by topic…",
   writing: "Writing the summary…",
 };
 
@@ -349,7 +356,7 @@ export function SummaryCard({
       ) : (
         <div className="space-y-1">
           <p className="text-sm text-muted">
-            Create draft minutes: what was discussed, and possible tasks and decisions for you to confirm. Written privately on this laptop. AI can make mistakes, so check them before you share them.
+            Create draft minutes: decisions, action items and key points by topic, for you to confirm. Written privately on this laptop. AI can make mistakes, so check them before you share them.
           </p>
           {plan && <p className="text-xs text-muted">{estimateText(plan)}</p>}
           {notice && <p className="text-xs text-muted">{notice}</p>}
