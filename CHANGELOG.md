@@ -2,6 +2,44 @@
 
 All notable changes to SchoolScribe. Versions follow [semantic versioning](https://semver.org/).
 
+## [0.10.0] — Unreleased
+
+### Changed
+- **Minutes in the shape teachers asked for:** overview, key points, key dates, decisions, action items and open questions,
+  for meetings up to about an hour. A longer meeting is first noted part by part (names, numbers, what happens in class, offers,
+  suggestions, people leaving), then the minutes are written from those notes. Jobs and decisions are asked for once more, each with
+  the words that were said, and kept only if they are in the transcript. Obvious meanings are filled in, like "five hundred to
+  seven" meaning 500 to 700, marked "(please check)". Repeats, questions aimed at "you" and vague jobs are removed. Longer meetings
+  are still summarised part by part.
+- **Who said what works in a room.** Voices are now told apart by NVIDIA TitaNet-L (101 MB, downloaded once,
+  replacing WeSpeaker): on a real staff meeting recorded with one laptop microphone the old model heard everyone as nearly the
+  same voice, the new one found four people. It runs by itself after each recording (about a minute, before the summary), and
+  every line is split, also those marked "You". A meeting only counts as a Teams/Zoom call after 30 s of call audio; before,
+  one notification turned the whole room into "You".
+- **Cancel works straight away**, also while the model is loading, and keeps the summary you had.
+- **A stronger writing model: Gemma 4 E4B.** It picks the important topics better and mixes people up less.
+  SchoolScribe downloads it once (5 GB, from GitHub like the other models) and then deletes the older model (3.1 GB). It is about half as fast:
+  it needs about 3.5 GB of free memory.
+- **Translate the summary** into French, Italian, Spanish, German, Greek, Vietnamese, Chinese or Arabic. Your
+  own notes stay as you typed them. Check the translation, then save it.
+- **Progress stays when you look at another meeting.** A summary, rewrite or translation keeps running, and
+  its progress shows again when you come back. A finished rewrite waits there for you to save.
+- **Minutes that make sense, even from a noisy room.** SchoolScribe now reads the whole meeting before it writes
+  (longer ones about half an hour at a time), instead of many short pieces. It lists the topics, then writes
+  about each one.
+- **The important things first.** The summary has a short overview, 5 to 9 topics from the whole meeting
+  (8 to 10 for most long ones), decisions, action items and open questions. The other topics are listed by name beside it, under
+  **Also discussed**.
+- **Decisions, action items and open questions need proof.** Each one is kept only if the words behind it are in
+  the transcript.
+- **Names are kept as they were heard,** students' names too. Check them before you share the minutes.
+- **Unclear numbers are asked about, not guessed at.** When people say "from three hundred to four" but not what
+  that is, it goes under Open questions.
+- **No times in the summary.** They are still in the transcript.
+- **No more "someone".** Action items read "Print the forms — owner not confirmed", or give the speaker's name
+  when you have named the speakers and the transcript shows who offered.
+- The Summary tab offers to **name the speakers first** when some voices have no name.
+
 ## [0.9.0] — 8 December 2026
 
 ### Changed

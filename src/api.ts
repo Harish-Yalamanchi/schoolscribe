@@ -164,6 +164,13 @@ export interface SummaryPoint {
 export type Audience = "parent" | "colleague" | "leadership";
 export type EmailTool = "shorten" | "formal" | "clarity";
 
+/** A language the minutes can be translated into. */
+export interface SummaryLanguage {
+  id: string;
+  name: string;
+  native: string;
+}
+
 export interface ModelInfo {
   id: "speech" | "summary" | "speaker" | string;
   name: string;
@@ -280,7 +287,7 @@ export const api = {
   cancelSummary: () => invoke<void>("cancel_summary"),
   summaryPlan: (id: string) => invoke<SummaryPlan>("summary_plan", { id }),
   downloadSummaryModel: () => invoke<void>("download_summary_model"),
-  /** "Written by Gemma 4 E2B" / "Edited by you", or null if the meeting has no summary. */
+  /** "Written by Gemma 4 E4B" / "Edited by you", or null if the meeting has no summary. */
   summaryWrittenBy: (id: string) => invoke<string | null>("summary_written_by", { id }),
   cancelSummaryModelDownload: () => invoke<void>("cancel_summary_model_download"),
   identifySpeakers: (id: string) => invoke<SegmentRow[]>("identify_speakers", { id }),
@@ -300,6 +307,9 @@ export const api = {
   saveSummaryText: (id: string, markdown: string) => invoke<void>("save_summary_text", { id, markdown }),
   /** Shorten / More formal / Fix clarity on unsaved minutes text; returns the new text. */
   rewriteSummary: (markdown: string, tool: EmailTool) => invoke<string>("rewrite_summary", { markdown, tool }),
+  /** The minutes in another language (unsaved); the teacher's own notes stay as typed. */
+  translateSummary: (markdown: string, language: string) => invoke<string>("translate_summary", { markdown, language }),
+  summaryLanguages: () => invoke<SummaryLanguage[]>("summary_languages"),
   /** Replaces a misheard name in the minutes (and the transcript if asked). */
   fixName: (id: string, wrong: string, right: string, inTranscript: boolean) =>
     invoke<{ summary: string | null; segments: SegmentRow[]; summaryChanged: boolean; linesChanged: number }>("fix_name", {
@@ -340,6 +350,9 @@ export const events = {
   onMicHint: (cb: (h: MicHint) => void): Promise<UnlistenFn> => listen<MicHint>("mic-hint", (e) => cb(e.payload)),
   /** Automatic deletion removed meetings. */
   onMeetingsChanged: (cb: () => void): Promise<UnlistenFn> => listen("meetings-changed", () => cb()),
+  /** Speakers were told apart for a meeting (runs by itself after each recording). */
+  onSpeakersUpdated: (cb: (meetingId: string) => void): Promise<UnlistenFn> =>
+    listen<string>("speakers-updated", (e) => cb(e.payload)),
   /** A newer version was downloaded and verified in the background. */
   onUpdateReady: (cb: (u: UpdateInfo) => void): Promise<UnlistenFn> => listen<UpdateInfo>("update-ready", (e) => cb(e.payload)),
   onSetupProgress: (cb: (p: SetupProgress) => void): Promise<UnlistenFn> =>

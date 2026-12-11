@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::sections::{FACT_TOKENS, GROUP_OVERHEAD, PART_OVERHEAD, PART_TYPICAL_NEW, part_tokens};
+use crate::sections::{brief, BLOCK_TOKENS, JOIN_READ, JOIN_WRITE, main_topics, questions_tokens, typical_new};
 
 /// Measured on this computer (tokens per second), plus how many characters make a token.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -15,9 +15,9 @@ pub struct Speed {
 }
 
 impl Default for Speed {
-    /// Gemma 4 E2B on a school laptop CPU, 4 threads (measured 4 Dec 2026: ~52 read, ~11 write), rounded down.
+    /// Gemma 4 E4B on a school laptop CPU, 4 threads (measured 9 Dec 2026: ~24 read, ~5.7 write), rounded down.
     fn default() -> Self {
-        Self { read_tps: 45.0, write_tps: 10.0, chars_per_token: 3.9 }
+        Self { read_tps: 22.0, write_tps: 5.0, chars_per_token: 3.9 }
     }
 }
 
@@ -46,18 +46,23 @@ pub struct Plan {
     pub seconds: u64,
 }
 
-/// Points left to group by topic from `parts` parts (the rest are decisions, actions and repeats).
-pub(crate) fn typical_points(parts: usize) -> usize {
-    parts * 5 / 2
-}
-
 /// `chars`: the text the model will read.
 pub fn plan(chars: usize, speed: Speed) -> Plan {
     let t = (chars as f64 / speed.chars_per_token).ceil() as usize;
-    let parts = t.div_ceil(part_tokens(t)).max(1);
-    let grouped = typical_points(parts) * FACT_TOKENS;
-    let read = t + parts * PART_OVERHEAD + grouped + GROUP_OVERHEAD;
-    let write = parts * PART_TYPICAL_NEW + grouped;
+    if t <= brief::MAX_TOKENS {
+        // Written in one go, then the jobs once more.
+        let parts = t.div_ceil(brief::PART_TOKENS);
+        let parts = if parts < 2 { 0 } else { parts };
+        let read = t + 400 + parts * 30 + brief::PROMPT_TOKENS + 250;
+        let write = parts * brief::NOTES_TYPICAL + brief::typical_new(t) + brief::ACTIONS_MAX_NEW / 2 + brief::DECISIONS_MAX_NEW / 3;
+        let secs = LOAD_SECS + read as f64 / speed.read_tps + write as f64 / speed.write_tps;
+        return Plan { parts: 1, seconds: secs.round() as u64 };
+    }
+    let parts = t.div_ceil(BLOCK_TOKENS).max(1);
+    let join = usize::from(parts > 1);
+    let topics = main_topics(t / parts, parts);
+    let read = t + parts * questions_tokens(topics) + join * JOIN_READ;
+    let write = parts * typical_new(topics) + join * JOIN_WRITE;
     let secs = LOAD_SECS + read as f64 / speed.read_tps + write as f64 / speed.write_tps;
     Plan { parts, seconds: secs.round() as u64 }
 }
@@ -69,10 +74,10 @@ mod tests {
     #[test]
     fn time_grows_with_the_meeting() {
         let short = plan(6_000, Speed::default());
-        assert!(short.parts > 1 && short.seconds < 5 * 60 + 30, "{short:?}");
+        assert!(short.parts == 1 && short.seconds < 8 * 60, "{short:?}");
         let long = plan(51_000, Speed::default());
-        assert_eq!(long.parts, 19);
-        assert!((12 * 60..17 * 60).contains(&long.seconds), "{long:?}");
+        assert_eq!(long.parts, 3);
+        assert!((15 * 60..30 * 60).contains(&long.seconds), "{long:?}");
     }
 
     #[test]

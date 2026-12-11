@@ -64,8 +64,8 @@
 
 ### The first time you open it
 
-SchoolScribe downloads its speech and writing tools once (about 3.6 GB). Stay on Wi-Fi and leave it open
-until it's finished; this can take 10–20 minutes. After that it works without the internet.
+SchoolScribe downloads its speech and writing tools once (about 5.5 GB). Stay on Wi-Fi and leave it open
+until it's finished; this can take 15–30 minutes. After that it works without the internet.
 
 When you record for the first time, your computer asks whether SchoolScribe may use the
 **microphone**. Click **Allow**. On a Mac it also asks about **system audio**, which lets it hear the
@@ -76,9 +76,10 @@ other people on a Teams or Zoom call.
 - **Types the meeting as people speak.** On Teams or Zoom calls, it marks lines as **You** and
   **Others**.
 - **Your notes, right there.** Type notes beside the live transcript; they are kept with the meeting.
-- **Writes draft minutes**: decisions, action items and short key points grouped by topic, for you to
-  confirm. Click a time to see that moment in the transcript. You can edit them, shorten
-  them, or make them more formal. **AI can make mistakes, so check the minutes before you share them.**
+- **Writes draft minutes**: a short overview, the topics that matter most, decisions, action items and
+  open questions, with smaller topics listed beside them under "Also discussed". You can edit them, shorten
+  them, make them more formal, or translate them into French, Italian, Spanish, German, Greek,
+  Vietnamese, Chinese or Arabic. A half-hour meeting takes about 8 minutes on a typical school laptop. **AI can make mistakes, so check the minutes before you share them.**
 - **Who said what.** It tells voices apart and suggests names it heard, like "Hi, I'm Priya", for you
   to confirm.
 - **Ask questions** such as "What did we decide about the excursion?" about one meeting or all of them.
@@ -120,7 +121,7 @@ More detail: [Privacy & security](SECURITY.md).
   (GitHub releases, HTTPS). No telemetry (checked by an automated test). See [SECURITY.md](SECURITY.md).
 - **Releasing:** [docs/RELEASING.md](docs/RELEASING.md).
 - **What's inside:** NVIDIA Parakeet TDT 0.6B v3 + Silero VAD via sherpa-onnx (speech to text), Google
-  Gemma 4 E2B via llama.cpp (minutes, emails, answers), WeSpeaker ResNet34
+  Gemma 4 E4B via llama.cpp (minutes, emails, answers, translations), NVIDIA TitaNet-L
   (voices), Tauri + React.
   Full list with licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **Build from source** (Rust, Node.js 22, CMake, a C/C++ compiler):

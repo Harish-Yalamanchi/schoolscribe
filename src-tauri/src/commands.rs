@@ -28,6 +28,8 @@ pub struct AppState {
     pub session: Mutex<Option<Session>>,
     pub downloading: AtomicBool,
     pub summarizing: AtomicBool,
+    /// Speakers are being told apart; a summary waits for this so it gets the names.
+    pub identifying: AtomicBool,
     pub cancel_summary: Arc<AtomicBool>,
     pub summary_model_downloading: AtomicBool,
     pub cancel_summary_download: AtomicBool,
@@ -220,8 +222,29 @@ pub async fn stop_current(app: &AppHandle) -> Result<Meeting, String> {
     emit_state(app);
     if let Ok(m) = &result {
         log::info!("recording stopped ({} ms)", m.duration_ms.unwrap_or(0));
+        spawn_identify(app.clone(), m.id.clone());
     }
     result
+}
+
+/// Tells the voices apart straight after a recording, in the background at low priority.
+fn spawn_identify(app: AppHandle, id: String) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        if state.summarizing.load(Ordering::SeqCst) || state.identifying.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let result = identify_inner(&app, &state, &id).await;
+        state.identifying.store(false, Ordering::SeqCst);
+        match result {
+            Ok(_) => {
+                log::info!("speakers identified in {:.0} s", started.elapsed().as_secs_f32());
+                let _ = app.emit("speakers-updated", &id);
+            }
+            Err(e) => log::warn!("identifying speakers after the recording failed: {e}"),
+        }
+    });
 }
 
 #[tauri::command]
@@ -381,6 +404,18 @@ pub async fn summarize_meeting(app: AppHandle, state: State<'_, AppState>, id: S
         return Err("A summary is already being written.".into());
     }
     state.cancel_summary.store(false, Ordering::SeqCst);
+    // Speakers are still being told apart (just after a recording): wait, so the minutes get them.
+    if state.identifying.load(Ordering::SeqCst) {
+        let _ = app.emit("summary-progress", sa_summary::Progress::new("speakers", 0, 1));
+        let waited = std::time::Instant::now();
+        while state.identifying.load(Ordering::SeqCst) && waited.elapsed() < std::time::Duration::from_secs(600) {
+            if state.cancel_summary.load(Ordering::SeqCst) {
+                state.summarizing.store(false, Ordering::SeqCst);
+                return Err(sa_summary::CANCELLED.into());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+    }
     let result = summarize_inner(&app, &state, &id).await;
     state.summarizing.store(false, Ordering::SeqCst);
     result
@@ -400,7 +435,8 @@ fn model_lines(segments: &[SegmentRow]) -> Vec<sa_summary::prepare::Line<'_>> {
         .collect()
 }
 
-const SPEED_FILE: &str = "summary_speed.json";
+/// Measured with Gemma 4 E4B (the file of E2B, "summary_speed.json", is no longer read: E4B is about half as fast).
+const SPEED_FILE: &str = "summary_speed_e4b.json";
 
 /// The summary speed measured on this computer (or a cautious default before the first summary).
 fn saved_speed(app_data: &std::path::Path) -> sa_summary::estimate::Speed {
@@ -441,7 +477,7 @@ async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<
     if let Some(free) = crate::guard::free_ram_bytes() {
         if free < crate::guard::MIN_FREE_RAM_FOR_SUMMARY {
             return Err(format!(
-                "Not enough free memory for this summary right now ({:.1} GB free, about {:.0} GB needed). Close some apps or tabs and try again.",
+                "Not enough free memory for this summary right now ({:.1} GB free, about {:.1} GB needed). Close some apps or browser tabs and try again.",
                 free as f64 / 1e9,
                 crate::guard::MIN_FREE_RAM_FOR_SUMMARY as f64 / 1e9,
             ));
@@ -456,12 +492,12 @@ async fn summarize_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
         let threads = (cores / 2).clamp(1, 4) as i32;
         let _ = progress_app.emit("summary-progress", sa_summary::Progress::new("loading", 0, 1));
-        let summarizer = sa_summary::Summarizer::load(&model_path, threads)?.with_speed_hint(hint);
+        let summarizer = sa_summary::Summarizer::load_unless_cancelled(&model_path, threads, Arc::clone(&cancel))?.with_speed_hint(hint);
         let out = summarizer.summarize(&meeting.title, &model_lines(&segments), notes.as_deref(), meeting.template.as_deref(), &cancel, &mut |p| {
             let _ = progress_app.emit("summary-progress", p);
         });
         let speed = summarizer.measured_speed();
-        drop(summarizer); // free the ~3 GB model straight away
+        drop(summarizer); // free the ~5 GB model straight away
         Ok((out?, speed))
     })
     .await?;
@@ -526,7 +562,7 @@ pub async fn download_summary_model(app: AppHandle, state: State<'_, AppState>) 
     result.map_err(err)
 }
 
-/// "Written by Gemma 4 E2B" / "Edited by you" for a meeting's summary (None if there is no summary).
+/// "Written by Gemma 4 E4B" / "Edited by you" for a meeting's summary (None if there is no summary).
 #[tauri::command(async)]
 pub fn summary_written_by(state: State<'_, AppState>, id: String) -> Result<Option<String>, String> {
     Ok(state.store.summary_model(&id).map_err(err)?.map(|m| sa_summary::written_by(&m)))
@@ -546,11 +582,14 @@ pub async fn identify_speakers(app: AppHandle, state: State<'_, AppState>, id: S
     if state.is_recording() {
         return Err("Speakers are identified after the recording has stopped.".into());
     }
-    if state.summarizing.swap(true, Ordering::SeqCst) {
+    if state.summarizing.load(Ordering::SeqCst) {
         return Err("Please wait for the summary to finish first.".into());
     }
+    if state.identifying.swap(true, Ordering::SeqCst) {
+        return Err("The speakers are already being identified; this takes about a minute.".into());
+    }
     let result = identify_inner(&app, &state, &id).await;
-    state.summarizing.store(false, Ordering::SeqCst);
+    state.identifying.store(false, Ordering::SeqCst);
     result
 }
 
@@ -564,14 +603,18 @@ async fn identify_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<V
     .await
     .map_err(err)?;
 
-    // In a call, "You" lines are already known; only the other voices need telling apart.
-    let lines: Vec<sa_stt::speakers::Line> = segments
-        .iter()
-        .filter(|s| s.speaker.as_deref() != Some("You"))
-        .map(|s| sa_stt::speakers::Line { id: s.id, start_ms: s.start_ms, end_ms: s.end_ms })
-        .collect();
+    if meeting.audio_path.is_empty() {
+        return Err("The audio of this meeting was deleted, so the voices can't be told apart.".into());
+    }
+    // Every line is split by voice, "You" lines too: in a room the microphone hears everyone.
+    // The labels from the recording say which lines were the microphone during a call ("You") and
+    // which came from the call itself ("Others"); `names` uses them to find the person recording.
+    let you: std::collections::HashSet<i64> = segments.iter().filter(|s| s.speaker.as_deref() == Some("You")).map(|s| s.id).collect();
+    let call: std::collections::HashSet<i64> = segments.iter().filter(|s| s.speaker.as_deref() == Some("Others")).map(|s| s.id).collect();
+    let lines: Vec<sa_stt::speakers::Line> =
+        segments.iter().map(|s| sa_stt::speakers::Line { id: s.id, start_ms: s.start_ms, end_ms: s.end_ms }).collect();
     if lines.is_empty() {
-        return Err("There are no other voices in this meeting to tell apart.".into());
+        return Err("This meeting has no transcript lines to tell apart.".into());
     }
     let model = sa_stt::speakers::speaker_model_path(&state.app_data);
     let wav = PathBuf::from(&meeting.audio_path);
@@ -580,7 +623,7 @@ async fn identify_inner(app: &AppHandle, state: &AppState, id: &str) -> Result<V
         sa_stt::speakers::identify(&model, &wav, &lines, 2)
     })
     .await?;
-    let labels: Vec<(i64, String)> = found.into_iter().map(|(line, n)| (line, format!("Speaker {n}"))).collect();
+    let labels = sa_stt::speakers::names(&found, &you, &call);
     state.store.set_speakers(id, &labels).map_err(err)?;
     state.store.segments(id).map_err(err)
 }
@@ -679,10 +722,10 @@ pub fn models_overview(state: State<'_, AppState>) -> Vec<ModelInfo> {
         },
         ModelInfo {
             id: "summary",
-            name: "Writing — Google Gemma 4 E2B instruct (Q4_K_M)",
-            purpose: "Writes the minutes, email drafts and Ask answers, and does Shorten / More formal / Fix clarity. Loaded only while writing, then freed.",
+            name: "Writing — Google Gemma 4 E4B instruct (Q4_K_M)",
+            purpose: "Writes the minutes, email drafts and Ask answers, and does Shorten / More formal / Fix clarity / Translate. Loaded only while writing, then freed; needs about 3.5 GB of free memory.",
             licence: "Apache 2.0 (Google)",
-            source: "SchoolScribe's GitHub release (two parts)",
+            source: "SchoolScribe's GitHub release (unsloth's file, unchanged, checked when downloaded)",
             size_bytes: sa_summary::download::TOTAL_BYTES,
             installed: summary.is_file(),
             location: summary.to_string_lossy().into_owned(),
@@ -690,9 +733,9 @@ pub fn models_overview(state: State<'_, AppState>) -> Vec<ModelInfo> {
         },
         ModelInfo {
             id: "speaker",
-            name: "Speaker recognition — WeSpeaker ResNet34",
-            purpose: "Tells voices apart after a meeting so lines can be labelled Speaker 1, 2… Downloaded automatically the first time you use it.",
-            licence: "CC-BY-4.0 (WeNet)",
+            name: "Speaker recognition — NVIDIA TitaNet-L",
+            purpose: "Tells voices apart after each meeting so lines can be labelled Speaker 1, 2… Downloaded automatically the first time it is needed.",
+            licence: "CC-BY-4.0 (NVIDIA)",
             source: "sherpa-onnx releases on GitHub",
             size_bytes: sa_stt::speakers::SPEAKER_MODEL_BYTES,
             installed: speaker.is_file(),
@@ -810,8 +853,9 @@ async fn with_model_for<T: Send + 'static>(
         if let Some(free) = crate::guard::free_ram_bytes() {
             if free < crate::guard::MIN_FREE_RAM_FOR_SUMMARY {
                 return Err(format!(
-                    "Not enough free memory right now ({:.1} GB free, about 3 GB needed). Close some apps or tabs and try again.",
-                    free as f64 / 1e9
+                    "Not enough free memory right now ({:.1} GB free, about {:.1} GB needed). Close some apps or browser tabs and try again.",
+                    free as f64 / 1e9,
+                    crate::guard::MIN_FREE_RAM_FOR_SUMMARY as f64 / 1e9,
                 ));
             }
         }
@@ -821,7 +865,7 @@ async fn with_model_for<T: Send + 'static>(
             let _low = crate::guard::BackgroundPriority::new();
             let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
             let threads = (cores / 2).clamp(1, 4) as i32;
-            let model = sa_summary::Summarizer::load(&model_path, threads)?;
+            let model = sa_summary::Summarizer::load_unless_cancelled(&model_path, threads, Arc::clone(&cancel))?;
             let out = job(&model, &cancel);
             drop(model);
             out
@@ -919,7 +963,7 @@ pub async fn rewrite_summary(
     if markdown.trim().is_empty() {
         return Err("There is no summary text to rewrite.".into());
     }
-    // Decisions, action items and the teacher's own notes are never reworded.
+    // Only the overview and key points are reworded, never decisions, action items or the teacher's notes.
     let (top, before, bottom) = sa_summary::sections::split_for_rewrite(&markdown);
     if before.is_empty() {
         return Err("Only decisions, action items and your own notes are left, and those aren't reworded.".into());
@@ -940,6 +984,46 @@ pub async fn rewrite_summary(
     email::check_summary_rewrite(&before, &out)
         .map(|new| [top, new, bottom].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n"))
         .ok_or_else(|| "The model didn't keep all the sections, so your summary is unchanged. Try again or edit it by hand.".into())
+}
+
+#[derive(Serialize)]
+pub struct Language {
+    id: &'static str,
+    name: &'static str,
+    native: &'static str,
+}
+
+/// The languages the minutes can be translated into.
+#[tauri::command]
+pub fn summary_languages() -> Vec<Language> {
+    sa_summary::languages::LANGUAGES.iter().map(|&(id, name, native)| Language { id, name, native }).collect()
+}
+
+/// The (unsaved) minutes in another language. The teacher's own notes stay as typed. Returns the new
+/// text; the teacher saves it. Refused if the model changed the layout or lost a point.
+#[tauri::command]
+pub async fn translate_summary(app: AppHandle, state: State<'_, AppState>, markdown: String, language: String) -> Result<String, String> {
+    use sa_summary::languages;
+    let (minutes, notes) = languages::split_notes(&markdown);
+    if minutes.is_empty() {
+        return Err("There is no summary text to translate.".into());
+    }
+    let prompt = languages::translate_prompt(&language, &minutes).ok_or("That language isn't offered.")?;
+    let hint = saved_speed(&state.app_data);
+    // Other scripts take more tokens than English: Greek, Vietnamese, Chinese and Arabic about twice as many.
+    let latin = ["fr", "it", "es", "de"].contains(&language.as_str());
+    let expected = (minutes.len() / if latin { 3 } else { 2 }).max(80);
+    let max_new = (expected * 3 / 2).clamp(1200, 7000);
+    let _ = app.emit("summary-progress", sa_summary::Progress::new("loading", 0, 1));
+    let out = with_model_for(&state, "Translations are written", move |m, cancel| {
+        m.set_speed_hint(hint);
+        m.write_with_progress(&prompt, max_new, expected, EMAIL_TEMPERATURE, cancel, &mut |p| {
+            let _ = app.emit("summary-progress", p);
+        })
+    })
+    .await?;
+    languages::finish_translation(&language, &minutes, &notes, &out)
+        .ok_or_else(|| "The model didn't keep every section and point, so your summary is unchanged. Try again.".into())
 }
 
 #[derive(Serialize)]

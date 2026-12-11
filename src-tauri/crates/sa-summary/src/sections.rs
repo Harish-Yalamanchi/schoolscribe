@@ -1,17 +1,25 @@
-//! Minutes written from facts.
+//! Minutes written from one reading of the whole meeting.
 //!
-//! 1. The model reads the meeting in short parts and picks out at most `FACTS_PER_PART` facts from
-//!    each: decisions, actions, dates, changes, concerns and questions.
-//! 2. Code checks each fact against that part of the transcript. Something is listed under Decisions
-//!    or Action items only if people's own words nearby sound like one; otherwise it is an ordinary
-//!    point. Numbers, days and names that part never mentions are marked "please check".
-//! 3. The model is asked which words in the facts look misheard; those are marked "please check" too.
-//! 4. The model groups the ordinary points by topic, joins duplicates and cites the facts behind each
-//!    bullet. Code compares each bullet with its facts: one that changes a number, a day, a name or a
-//!    "not" is replaced by the facts themselves, and facts the model left out are added back.
+//! The model reads the meeting once (a long one in blocks of `BLOCK_TOKENS`) and then answers a few
+//! questions about it in the same conversation, so each answer costs only its own writing:
+//! 1. What is this meeting, and what are its topics? Saying it first helps the model make sense of badly heard speech.
+//! 2. Which topics matter most, if it listed many? The others are only named, under "Also discussed".
+//!    Then, one topic at a time: which lines tell about it, and what do they say? Looking the lines up first
+//!    makes the model exact, and code drops the topic if none of them is in the transcript.
+//! 3. Decisions, action items and open questions. Each comes with the words that show it. Code looks the
+//!    words up in the transcript and drops the item if nobody said them, or if they don't settle
+//!    anything or ask for anything.
+//! 4. The overview.
 //!
-//! Decisions and actions never go through step 4, so grouping can't change them. A changed meaning can
-//! still get through step 1, which is why the app says the minutes are a draft.
+//! Earlier versions read the meeting in many short parts and joined the facts. In a real room, where
+//! many words are heard wrong, a short part makes no sense on its own and neither did the minutes.
+//! Asking the model to check its own answers, or what it had left out, was
+//! also tried: it called everything correct, and repeated itself. Asked to put misheard words right, it
+//! guessed, so words stay as they were heard and the teacher corrects them. Asked for the most important
+//! things in one go, it took them all from one half of the meeting.
+//!
+//! Numbers, days and names the transcript never mentions are marked "please check". A changed meaning
+//! can still get through, which is why the app says the minutes are a draft.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -19,42 +27,72 @@ use std::ops::Range;
 use crate::prepare::{self, Line};
 use crate::templates::Template;
 
-pub const DECISIONS_HEADING: &str = "Decisions (please confirm)";
-pub const ACTIONS_HEADING: &str = "Action items (please confirm)";
-pub const NOTES_HEADING: &str = "From your notes";
-/// Exact quotes, in minutes written by 0.8.0.
-const OLD_TASKS_HEADING: &str = "Possible tasks and decisions (please confirm)";
-const OTHER_TOPIC: &str = "Other points";
+/// Minutes in one go, for meetings that fit in one read.
+#[path = "brief.rs"]
+pub mod brief;
 
-/// Asked for in each part. Parts are short, because this many from a long part skips real content.
-const FACTS_PER_PART: usize = 5;
-/// Kept per part even if the model writes more than it was asked for.
-const MAX_FACTS_PER_PART: usize = 8;
-/// Parts grow with the meeting (about `USUAL_PARTS` of them) between these sizes, in tokens.
-const PART_MIN: usize = 200;
-const PART_MAX: usize = 700;
-const USUAL_PARTS: usize = 6;
-/// Lines repeated at the start of the next part, so a topic isn't cut in half.
+pub const OVERVIEW_HEADING: &str = "Overview";
+pub const DECISIONS_HEADING: &str = "Decisions";
+pub const ACTIONS_HEADING: &str = "Action items";
+pub const QUESTIONS_HEADING: &str = "Open questions";
+/// Topics that matter less, by name only. The app shows them beside the minutes.
+pub const ALSO_HEADING: &str = "Also discussed";
+pub const NOTES_HEADING: &str = "From your notes";
+/// Sections in minutes written by earlier versions that an edit tool must not reword either.
+const OLD_FIXED: &[&str] =
+    &["Possible tasks and decisions (please confirm)", "Decisions (please confirm)", "Action items (please confirm)", "More detail"];
+const NONE: &str = "None recorded.";
+const MAX_QUESTIONS: usize = 3;
+/// Topics written out from a block of `tokens`, so the minutes of a long meeting stay readable.
+pub fn main_topics(tokens: usize, blocks: usize) -> usize {
+    match blocks {
+        0 | 1 => (tokens / 550).clamp(5, 9),
+        2 => 5,
+        3 => 3,
+        _ => 2,
+    }
+}
+/// Action items of each block. A long meeting has several blocks.
+fn max_actions(blocks: usize) -> usize {
+    if blocks > 1 { 2 } else { 6 }
+}
+
+/// The most the model reads in one go, in tokens: about half an hour of talking.
+pub const BLOCK_TOKENS: usize = 6000;
+/// Lines repeated at the start of the next block, so a topic isn't cut in half.
 const OVERLAP: usize = 3;
-pub const PART_MAX_NEW: usize = 450;
-/// What one part usually takes to write, and the prompt around it (for the estimate and the bar).
-pub const PART_TYPICAL_NEW: usize = 170;
-pub const PART_OVERHEAD: usize = 480;
-/// Facts grouped at a time; more than this and the model starts to skip some.
-const GROUP_MAX: usize = 60;
-pub const GROUP_OVERHEAD: usize = 230;
-/// One fact in the grouping step, read or written.
-pub const FACT_TOKENS: usize = 30;
-const BULLETS_PER_TOPIC: usize = 3;
-/// Facts asked about at a time when looking for misheard words.
-const MISHEARD_BATCH: usize = 12;
-pub const MISHEARD_MAX_NEW: usize = 60;
+pub const CONTEXT_MAX_NEW: usize = 280;
+/// One topic: three lines and a summary.
+pub const TOPIC_MAX_NEW: usize = 260;
+pub const LIST_MAX_NEW: usize = 300;
+pub const PICK_MAX_NEW: usize = 130;
+pub const OVERVIEW_MAX_NEW: usize = 140;
+/// Room for every answer about one block, with `topics` written out.
+pub fn answers_max_new(topics: usize) -> usize {
+    CONTEXT_MAX_NEW + PICK_MAX_NEW + topics * TOPIC_MAX_NEW + 3 * LIST_MAX_NEW + OVERVIEW_MAX_NEW
+}
+/// All the questions about one block, read by the model.
+pub fn questions_tokens(topics: usize) -> usize {
+    1000 + topics * 110
+}
+/// What the answers about one block usually take (for the estimate and the bar).
+pub fn typical_new(topics: usize) -> usize {
+    400 + topics * 130
+}
+/// The overview of a meeting read in several blocks.
+pub const JOIN_READ: usize = 700;
+pub const JOIN_WRITE: usize = 80;
 /// A longer transcript line (an imported file can be one paragraph) is split on sentences.
 const MAX_LINE_WORDS: usize = 120;
 
-/// How long each part of a meeting of `total` tokens should be.
-pub fn part_tokens(total: usize) -> usize {
-    (total / USUAL_PARTS).clamp(PART_MIN, PART_MAX)
+/// Topics the model lists for itself in each block before it chooses.
+fn topics_per_block(blocks: usize) -> usize {
+    match blocks {
+        0 | 1 => 10,
+        2 => 8,
+        3 => 6,
+        _ => 5,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,7 +146,8 @@ fn split_long(text: &str) -> Vec<String> {
 }
 
 /// Lines as the model reads them: a speaker label only where the speaker changes.
-pub fn text_of(lines: &[Source]) -> String {
+/// The lines as said, with nothing hidden (for minutes written from notes, which may fill in an obvious number).
+pub fn text_as_said(lines: &[Source]) -> String {
     let mut out = String::new();
     let mut last: Option<&str> = None;
     for l in lines {
@@ -123,7 +162,25 @@ pub fn text_of(lines: &[Source]) -> String {
     out
 }
 
-/// Even parts of about `max_tokens` at most, so a long meeting doesn't end with a tiny one.
+pub fn text_of(lines: &[Source]) -> String {
+    let mut out = String::new();
+    let mut last: Option<&str> = None;
+    for (i, l) in lines.iter().enumerate() {
+        if i > 0 && reacts_to_hidden(&lines[i - 1].text, &l.text) {
+            continue;
+        }
+        if let Some(s) = l.speaker.as_deref().filter(|s| last != Some(*s)) {
+            out.push_str(s);
+            out.push_str(": ");
+        }
+        last = l.speaker.as_deref();
+        out.push_str(&hide_bare_change(&l.text));
+        out.push('\n');
+    }
+    out
+}
+
+/// Even blocks of about `max_tokens` at most, so a long meeting doesn't end with a tiny one.
 pub fn split(lines: &[Source], max_tokens: usize, count: &dyn Fn(&str) -> usize) -> Vec<Range<usize>> {
     let sizes: Vec<usize> = lines.iter().map(|l| count(&l.text) + 1).collect();
     let total: usize = sizes.iter().sum();
@@ -144,44 +201,132 @@ pub fn split(lines: &[Source], max_tokens: usize, count: &dyn Fn(&str) -> usize)
     out.into_iter().map(|r: Range<usize>| r.start.saturating_sub(OVERLAP)..r.end).collect()
 }
 
-/// `notes_only`: the text is the teacher's notes, not a transcript.
-pub fn prompt(text: &str, template: &Template, notes_only: bool) -> String {
+/// "It's going up from three hundred to four." never says what of, and the model always made something
+/// up (students), whatever it was told. Where that is in the text, word by word: "from" and the end.
+fn bare_change(toks: &[&str]) -> Option<(usize, usize)> {
+    let num = |i: usize| {
+        toks.get(i).and_then(|t| {
+            let w = t.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+            number_word(&w).or_else(|| w.replace(',', "").parse().ok())
+        })
+    };
+    let ends = |i: usize| toks.get(i).is_some_and(|t| t.ends_with(['.', '?', '!', ',']));
+    (0..toks.len()).filter(|&i| toks[i].eq_ignore_ascii_case("from")).find_map(|i| {
+        let mut j = i + 1;
+        while num(j).is_some() {
+            j += 1;
+        }
+        if j == i + 1 || !toks.get(j).is_some_and(|t| t.eq_ignore_ascii_case("to")) {
+            return None;
+        }
+        let b = j + 1;
+        j = b;
+        while num(j).is_some() && !(j > b && ends(j - 1)) {
+            j += 1;
+        }
+        let big = (i + 1..j).filter_map(num).any(|v| v >= 100); // not "from nine to three"
+        let unit = toks[i..j].iter().any(|t| t.contains(['$', '%', '£', '€']));
+        (j > b && big && !unit && (j == toks.len() || ends(j - 1))).then_some((i, j))
+    })
+}
+
+/// Words before "from" that belong to the claim: "now it's going up".
+const CLAIM_WORDS: usize = 4;
+
+/// The text without such a claim (with only the numbers hidden, the model still guessed), and without the
+/// joining words that led up to it. The teacher is asked about it instead (`Minutes::ask_about_numbers`).
+fn hide_bare_change(text: &str) -> String {
+    const JOINING: &[&str] = &["because", "the", "thing", "so", "and", "but", "that", "then", "um", "uh", "yeah", "is", "that's", "why"];
+    let toks: Vec<&str> = text.split_whitespace().collect();
+    let Some((i, j)) = bare_change(&toks) else { return text.to_string() };
+    let mut head = &toks[..i.saturating_sub(CLAIM_WORDS)];
+    while let Some((_, rest)) = head.split_last().filter(|(l, _)| JOINING.contains(&l.to_lowercase().trim_end_matches(','))) {
+        head = rest;
+    }
+    let head = head.join(" ");
+    let stop = if head.is_empty() || head.ends_with(['.', '?', '!']) { "" } else { "." };
+    format!("{head}{stop} {}", toks[j..].join(" ")).trim().to_string()
+}
+
+/// "Wow that's a big jump. Not cheap." after a hidden claim: the model tied it to whatever was
+/// left (attendance).
+fn reacts_to_hidden(before: &str, text: &str) -> bool {
+    const REACTIONS: &[&str] = &["increase", "jump", "cheaper", "cheap", "expensive", "dearer", "decrease", "drop"];
+    let toks: Vec<&str> = before.split_whitespace().collect();
+    words(text).len() <= 12 && has_phrase(text, REACTIONS) && bare_change(&toks).is_some_and(|(_, end)| end == toks.len())
+}
+
+/// The first message: the transcript, and what is this meeting? `block`: which one this is (from 0),
+/// and how many there are. `notes_only`: the text is the teacher's notes, not a transcript.
+pub fn context_prompt(text: &str, template: &Template, notes_only: bool, block: (usize, usize)) -> String {
+    let part = if block.1 > 1 { format!("part {} of {} of ", block.0 + 1, block.1) } else { String::new() };
     let what = if notes_only {
-        "Below are notes a teacher typed during a meeting."
+        format!("Below is {part}the notes a teacher typed during a school meeting.")
     } else {
-        "Below is part of a meeting, written down by speech recognition, so some words are wrong."
+        format!("Below is {part}a school meeting, written down by speech recognition. Some words were heard wrong, and the speakers may not be marked.")
     };
     let focus = if template.focus.is_empty() { String::new() } else { format!(" {}", template.focus) };
-    let (extra, names) = if template.about_student {
-        ("PROGRESS = how the student is going, and supports in place", "Use the student's name as it is written.")
+    format!(
+        "{what}{focus}\n\n---\n{}\n---\n\n\
+First, work out what this meeting is. Answer in this layout:\n\
+WHO: the jobs of the people meeting, not their names\nABOUT: the exact program, class or event\nWHY: why they are meeting\n\
+TOPICS: a numbered list of the main topics, at most {}, a few words each. Cover the meeting from the first minutes to the last, and join topics that belong \
+together. Think of {}. School business only, no small talk.",
+        text.trim_end(),
+        topics_per_block(block.1),
+        template.matters
+    )
+}
+
+/// The topics of the model's first answer: "TOPICS:" and a numbered list.
+pub fn listed_topics(raw: &str) -> Vec<String> {
+    let list = raw.split("TOPICS").nth(1).unwrap_or("").lines().map(str::trim);
+    list.filter(|l| strip_marker(l) != *l).map(tidy_title).filter(|t| !t.is_empty() && !has_phrase(t, PRIVATE)).collect()
+}
+
+/// Which `most` of the topics it listed matter most?
+pub fn pick_prompt(most: usize) -> String {
+    format!(
+        "Which {most} topics on your list matter most to staff who weren't there? Take them from the whole meeting, the first half as well as the second. Leave out \
+formalities and side remarks first. Copy those {most} lines of your list, and nothing else."
+    )
+}
+
+/// Topics that are written out only if there is room.
+const FORMALITIES: &[&str] = &["apologies", "absence", "minutes acceptance", "acceptance of minutes", "next meeting", "next steps"];
+
+/// The picked topics in their own order, and the others. Topics are found by name, because the model numbers
+/// its answer from 1 again. An answer that names too few is filled up from the first topic on.
+pub fn pick(topics: Vec<String>, raw: &str, most: usize) -> (Vec<String>, Vec<String>) {
+    let mut main: Vec<usize> = Vec::new();
+    let named = raw.lines().map(tidy_title).filter_map(|l| topics.iter().position(|t| t.eq_ignore_ascii_case(&l)));
+    let formal = |i: &usize| has_phrase(&topics[*i], FORMALITIES);
+    let wanted: Vec<usize> = named.chain(0..topics.len()).collect();
+    for &i in wanted.iter().filter(|i| !formal(i)).chain(wanted.iter().filter(|i| formal(i))) {
+        if main.len() < most && !main.contains(&i) {
+            main.push(i);
+        }
+    }
+    let (a, b): (Vec<_>, Vec<_>) = topics.into_iter().enumerate().partition(|(i, _)| main.contains(i));
+    (a.into_iter().map(|(_, t)| t).collect(), b.into_iter().map(|(_, t)| t).collect())
+}
+
+/// One topic. The rules come with the first one only; the model still sees them after that.
+pub fn topic_prompt(topic: &str, first: bool) -> String {
+    let rules = if first {
+        "- Be exact: give the names, levels, tests, programs, days, amounts and reasons people said. Bad: \"There is a need for more helpers.\" Good: \"The canteen will \
+close on Mondays because there are not enough helpers.\"\n\
+- Get it the right way round: who asked, who is worried, and who has to do it.\n\
+- Use only what was said about this topic. Leave out words that make no sense, and never guess what a number counts.\n\
+- An idea that was only suggested stays a suggestion. If an idea was turned down, say so.\n\
+- Never give advice of your own. Don't start with \"There is\" or \"There was\".\n\
+- Leave out small talk and staff's private lives."
     } else {
-        ("RESULT = a result someone reported, with its numbers", "Never write the name of a student. Write \"a student\" for one child and \"students\" for more.")
+        "Same rules. Nothing you have already written."
     };
     format!(
-        "{what} Pick out the facts that belong in the minutes.{focus}\n\n\
-Kinds of facts:\n\
-DECISION = something the group settled\n\
-ACTION = a job someone said they will do, or was asked to do\n\
-DATE = a day, date, time or deadline\n\
-CHANGE = something that is new or different from before\n\
-CONCERN = a problem or worry\n\
-QUESTION = something still not answered\n\
-{extra}\n\n\
-Write the {FACTS_PER_PART} most important facts at most, one per line, like this:\n\
-KIND | topic in two or three words | one full sentence that makes sense on its own, with the days, numbers and reasons that were said\n\n\
-Rules:\n\
-- Put everything said about the same thing in one line. Never join two different things.\n\
-- Use only what was said. An idea that was only suggested is not a DECISION: say it was suggested. If an idea was turned down, say so.\n\
-- Write about people from the outside: never I, we, you or my. Write \"Someone will …\" when the transcript doesn't say who.\n\
-- Name a person only if the transcript says the name. Never guess who was speaking.\n\
-- Some words were heard wrong. When a word or name makes no sense, copy it exactly and write (please check) after it, like this: the Blue Vent (please check) app. Never guess what it means.\n\
-- {names}\n\
-- Only school business. Skip greetings, jokes and small talk, and anything personal about staff: their health, family, plans or other jobs.\n\n\
-Transcript:\n---\n{}\n---\n\n\
-Now write the facts: school business only, {}and (please check) after any word that makes no sense.",
-        text.trim_end(),
-        // A small model follows what it read last.
-        if template.about_student { "" } else { "no student names, " }
+        "Topic: {topic}. First find the 3 lines of the transcript that tell the most about it, from anywhere in the meeting, and copy them. Then say in one or two \
+clear sentences, at most 40 words, what people said about it. Layout:\nLINES:\n- ...\n- ...\n- ...\nSUMMARY: ...\n{rules}"
     )
 }
 
@@ -189,27 +334,40 @@ Now write the facts: school business only, {}and (please check) after any word t
 pub enum Kind {
     Decision,
     Action,
-    Point,
+    Question,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Fact {
-    pub kind: Kind,
-    pub topic: String,
-    pub text: String,
+pub const LISTS: [Kind; 3] = [Kind::Decision, Kind::Action, Kind::Question];
+
+/// Asks for one list, each item with the words that show it. (Asked for the words first, the model just
+/// repeated them as the sentence.)
+pub fn list_prompt(kind: Kind, blocks: usize) -> String {
+    const SHOW: &str = "Write each one as your own full sentence, then | and the words from the transcript that show it, like this:";
+    match kind {
+        Kind::Decision => format!(
+            "Which things did the group settle in this meeting? Leave out ideas, wishes, problems, and things that were already so before. {SHOW}\n\
+- The sports day will be on Monday. | \"okay so let's do it on the Monday then\"\nIf nothing was settled, write NONE."
+        ),
+        Kind::Action => format!(
+            "Which jobs have to be done after this meeting? Go through the whole meeting, also the end, where jobs are often handed out. A job is \
+something a person offered to do (\"I can send it round\"), was asked to do (\"can you order them\"), or suggested should happen next \
+(\"maybe we could put it on the shared drive\"), and a next meeting that was planned. List at most {}, the most important first. Leave out \
+things already done, and a job that staff who weren't there wouldn't understand. Start with a verb and give enough detail to know what to do. Put \
+who will do it in brackets, or (?) if the transcript doesn't say the name. Then | and the words from the transcript that show it, like this:\n\
+- Order ten more whiteboards (Priya) | \"can you order ten more of them Priya\"\n- Put the timetable on the shared drive (?) | \"maybe we could put the timetable on the shared drive\"\n\
+If there are none, write NONE.",
+            max_actions(blocks)
+        ),
+        Kind::Question => format!(
+            "Which questions about the school's work are still open: things people said they don't know yet or still have to work out? At most \
+{MAX_QUESTIONS}, each ending with a question mark. {SHOW}\n- How will the students get to the pool? | \"I don't know how we'll get there\"\nIf there are none, write NONE."
+        ),
+    }
 }
 
-const KINDS: &[(&str, Kind)] = &[
-    ("DECISION", Kind::Decision),
-    ("ACTION", Kind::Action),
-    ("DATE", Kind::Point),
-    ("CHANGE", Kind::Point),
-    ("CONCERN", Kind::Point),
-    ("QUESTION", Kind::Point),
-    ("PROGRESS", Kind::Point),
-    ("RESULT", Kind::Point),
-    ("KIND", Kind::Point), // our placeholder, copied
-];
+/// The last question, when the whole meeting was read in one go.
+pub const OVERVIEW_PROMPT: &str = "Last, write the overview for the top of the minutes, in two or three plain sentences: who met and about which \
+program or event, the main message, and what happens next. No names of people. Reply with the sentences only.";
 
 fn strip_prefix_ci<'a>(s: &'a str, p: &str) -> Option<&'a str> {
     s.get(..p.len()).filter(|h| h.eq_ignore_ascii_case(p)).map(|_| &s[p.len()..])
@@ -241,46 +399,6 @@ fn tidy_sentence(text: &str) -> String {
 fn says_nothing(text: &str) -> bool {
     let w = words(text);
     w.len() < 3 || (w.len() < 14 && w.last().is_some_and(|l| l == "discussed" || l == "mentioned") && number_values(text).is_empty())
-}
-
-/// Reads the facts of one part. `cut`: the model ran out of room, so an unfinished last line is dropped.
-pub fn parse(raw: &str, cut: bool) -> Vec<Fact> {
-    let mut lines: Vec<&str> = raw.lines().map(strip_marker).filter(|l| !l.is_empty()).collect();
-    if cut && lines.last().is_some_and(|l| !l.ends_with(['.', '!', '?', ')'])) {
-        lines.pop();
-    }
-    let (mut out, mut loose) = (Vec::new(), Vec::new());
-    for l in lines {
-        let clean = l.replace("**", "");
-        let clean = clean.trim_matches(|c: char| c == '|' || c.is_whitespace());
-        let kind = KINDS.iter().find_map(|(name, k)| {
-            let rest = strip_prefix_ci(clean, name)?.trim_start();
-            rest.strip_prefix(['|', ':']).map(|r| (*k, r.trim()))
-        });
-        let kind = kind.or_else(|| {
-            let (k, rest) = clean.split_once('|')?;
-            let k = k.trim();
-            (!k.is_empty() && k.chars().all(|c| c.is_ascii_uppercase())).then(|| (Kind::Point, rest.trim()))
-        });
-        match kind {
-            Some((kind, rest)) => {
-                let (topic, text) = rest.split_once('|').unwrap_or(("", rest));
-                let text = tidy_sentence(&text.replace('|', " "));
-                if !says_nothing(&text) {
-                    out.push(Fact { kind, topic: topic.trim().to_string(), text });
-                }
-            }
-            None if !clean.ends_with(':') && !clean.starts_with(['#', '-']) && clean.split_whitespace().count() >= 5 => {
-                loose.push(Fact { kind: Kind::Point, topic: String::new(), text: tidy_sentence(&clean.replace('|', " ")) });
-            }
-            None => {}
-        }
-    }
-    if out.is_empty() {
-        out = loose; // plain sentences: better shown than lost
-    }
-    out.truncate(MAX_FACTS_PER_PART);
-    out
 }
 
 // ---- words ------------------------------------------------------------------------------------
@@ -318,49 +436,31 @@ fn content(s: &str) -> HashSet<String> {
     words(s).iter().filter(|w| w.len() > 1 && !COMMON.contains(&w.as_str())).map(|w| stem(w)).collect()
 }
 
-/// Lines a fact is usually spread over.
-const WINDOW: usize = 6;
-
-/// Index of the line where the best matching stretch for this point starts.
-fn locate_topic(text: &str, lines: &[Source]) -> Option<usize> {
-    let want = content(text);
-    let per_line: Vec<HashSet<String>> = lines.iter().map(|l| content(&l.text).intersection(&want).cloned().collect()).collect();
-    let mut best: Option<(usize, usize)> = None;
-    for i in (0..lines.len()).filter(|&i| !per_line[i].is_empty()) {
-        let hit: HashSet<&String> = per_line[i..(i + WINDOW).min(lines.len())].iter().flatten().collect();
-        if best.is_none_or(|(n, _)| hit.len() > n) {
-            best = Some((hit.len(), i));
-        }
-    }
-    best.filter(|(n, _)| *n >= 2).map(|(_, i)| i)
-}
-
-// ---- decisions and actions --------------------------------------------------------------------
-
-/// The line inside `lines` a fact most looks like, near where `locate_topic` puts it.
-fn best_line(text: &str, lines: &[Source]) -> Option<usize> {
-    let start = locate_topic(text, lines)?;
-    let want = content(text);
-    (start..(start + WINDOW).min(lines.len())).rev().max_by_key(|&i| content(&lines[i].text).intersection(&want).count())
-}
+// ---- decisions, actions and questions ---------------------------------------------------------
 
 /// Phrases that contain a cue but settle nothing.
 const NOT_A_CUE: &[&str] =
     &["need to know", "have to say", "i'll be honest", "i'm gonna say", "let's see", "we'll see", "we'll figure it out", "we'll decide", "can you imagine", "can you see"];
 /// The group settling whatever was just being talked about.
 const VOTE_CUES: &[&str] = &["agreed", "we decided", "carried", "seconded", "all in favour", "everyone okay", "everyone happy"];
-/// Settles something only if the same line is about it: "let's" and "we'll" are everywhere.
+/// Settles something only if the same line is about it. "Let's" and "we'll" aren't here: one person saying
+/// "let's meet regularly" is an idea until the others agree.
 const DECISION_CUES: &[&str] = &[
-    "decided to", "motion", "i move", "let's", "we'll", "we will", "we're going to", "we're not", "we are not", "from now on", "stays as", "keep it",
-    "we keep", "i'd keep", "hold off", "on hold", "i reckon we", "not yet", "leave it", "will do", "cancelled", "same as",
+    "decided to", "motion", "i move", "we're going to", "we're not", "we are not", "from now on", "stays as", "keep it", "we keep", "i'd keep", "hold off", "on hold",
+    "not yet", "leave it", "cancelled", "same as", "great so", "let's not", "not at this stage",
 ];
 const ACTION_CUES: &[&str] = &[
-    "i'll", "i will", "i can", "i'm gonna", "i'm going to", "let me", "we'll", "we will", "can you", "could you", "would you", "can everyone",
+    "i'll", "i will", "i can", "i'm gonna", "i'm going to", "let me", "we'll", "we will", "can you", "if you can", "as an action", "could you", "would you", "can everyone",
     "could everyone", "can someone", "could someone", "somebody", "someone", "need to", "needs to", "have to", "has to", "please", "make sure", "let's",
-    "bring", "push it", "will",
+    "bring", "push it", "will", "we can", "we could", "maybe we", "would help", "follow up", "should", "going to", "as well",
 ];
-/// How an action is written; anything else tagged ACTION is an ordinary point.
-const JOB_WORDS: &[&str] = &["will", "need to", "needs to", "has to", "have to", "must", "asked", "is to", "are to", "going to"];
+/// Overview sentences that say nothing.
+const VAGUE: &[&str] = &["various", "several topics", "no decisions", "no decision"];
+/// What an open question sounds like.
+const OPEN_CUES: &[&str] = &[
+    "don't know", "not sure", "wondering", "question", "work out", "figure out", "yet", "check", "find out", "whether", "maybe", "waiting", "how", "who",
+    "when", "where", "which", "no idea", "haven't",
+];
 const HEDGES: &[&str] = &["might", "may", "maybe", "could", "suggested", "suggestion", "possibly", "perhaps", "unsure", "considering", "thinking"];
 const NEGATIONS: &[&str] = &["not", "no", "never", "nobody", "none", "nothing", "without", "neither", "cannot"];
 
@@ -377,17 +477,47 @@ fn negated(text: &str) -> bool {
     words(text).iter().any(|w| NEGATIONS.contains(&w.as_str()) || w.ends_with("n't"))
 }
 
-/// Do people's own words around line `i` contain one of these cues? `about`: the line must also share
-/// a word with this text.
-fn said_nearby(lines: &[Source], i: usize, cues: &[&str], about: Option<&str>) -> bool {
-    let near = &lines[i.saturating_sub(2)..(i + 4).min(lines.len())];
-    let want = about.map(content);
-    near.iter().filter(|l| want.as_ref().is_none_or(|w| !w.is_disjoint(&content(&l.text)))).any(|l| {
+/// Do people's own words in these lines contain one of these cues?
+fn said(lines: &[Source], cues: &[&str]) -> bool {
+    lines.iter().any(|l| {
         let mut t = format!(" {} ", words(&l.text).join(" "));
         for n in NOT_A_CUE {
             t = t.replace(&format!(" {n} "), " ");
         }
         has_phrase(&t, cues)
+    })
+}
+
+/// The lines these words were copied from. The model tidies a quote a little, so most of the words are
+/// enough, but they must stand close together.
+fn find_quote(quote: &str, lines: &[Source]) -> Option<Range<usize>> {
+    let want = words(quote);
+    if want.len() < 3 {
+        return None;
+    }
+    let per_line: Vec<Vec<String>> = lines.iter().map(|l| words(&l.text)).collect();
+    let mut best: Option<(usize, Range<usize>)> = None;
+    for n in 1..=3 {
+        for i in 0..(lines.len() + 1).saturating_sub(n) {
+            let mut have: Vec<&String> = per_line[i..i + n].iter().flatten().collect();
+            let hit = want.iter().filter(|w| have.iter().position(|h| h == w).map(|p| have.swap_remove(p)).is_some()).count();
+            // A longer stretch has to explain more than one stray "the".
+            if best.as_ref().is_none_or(|(b, r)| hit > *b + usize::from(n > r.len())) {
+                best = Some((hit, i..i + n));
+            }
+        }
+    }
+    best.filter(|(hit, _)| hit * 5 >= want.len() * 4).map(|(_, r)| r)
+}
+
+/// The motion a decision is about, when the model only quoted "Carried.": a line that has most of its words
+/// and was voted on right after, and not lost.
+fn find_motion(text: &str, lines: &[Source]) -> Option<Range<usize>> {
+    let want = content(text);
+    (0..lines.len()).map(|i| i..i + 1).find(|at| {
+        let after = &lines[at.start..(at.end + 3).min(lines.len())];
+        let have = content(&lines[at.start].text);
+        want.len() >= 2 && want.intersection(&have).count() * 3 >= want.len() * 2 && said(after, &["carried"]) && !said(after, &["lost", "not carried"])
     })
 }
 
@@ -403,59 +533,27 @@ fn without_someone(text: &str) -> Option<String> {
     (!job.is_empty() && !["not ", "be ", "have "].iter().any(|x| job.starts_with(x))).then(|| tidy_sentence(job))
 }
 
-/// The speaker who offered to do it, if the transcript has speaker labels that say who.
-fn offered_by<'a>(text: &str, lines: &'a [Source], i: usize) -> Option<&'a str> {
-    const OFFERS: &[&str] = &["i'll", "i will", "i can", "i'm gonna", "i'm going to", "let me"];
-    let want = content(text);
-    (i.saturating_sub(1)..(i + 3).min(lines.len()))
-        .map(|j| &lines[j])
-        .find(|l| has_phrase(&l.text, OFFERS) && content(&l.text).intersection(&want).count() >= 2)
-        .and_then(|l| l.speaker.as_deref())
-        .filter(|s| *s != "Others") // everyone on the far side of a call
-}
-
-/// What the fact really is, judged by the transcript, its wording, and who offered to do it ("" = the
-/// text says who, or it isn't a job).
-fn settle(fact: &Fact, lines: &[Source]) -> (Kind, String, String) {
-    let text = fact.text.clone();
-    let point = (Kind::Point, text.clone(), String::new());
-    if fact.kind == Kind::Point || hedged(&text) {
-        return point;
-    }
-    let Some(i) = best_line(&format!("{} {text}", fact.topic), lines) else { return point };
-    // "DECISION: Someone will make a worksheet" is a job.
-    let job = without_someone(&text);
-    if fact.kind == Kind::Decision && job.is_none() {
-        let settled = said_nearby(lines, i, VOTE_CUES, None) || said_nearby(lines, i, DECISION_CUES, Some(&text));
-        return if settled { (Kind::Decision, text, String::new()) } else { point };
-    }
-    let happens = job.is_none() && has_phrase(&text, &["will be"]); // "The toilets will be finished by May."
-    if happens || !has_phrase(&text, JOB_WORDS) || !said_nearby(lines, i, ACTION_CUES, None) {
-        return point;
-    }
-    match job {
-        Some(job) => {
-            let who = match offered_by(&text, lines, i) {
-                Some("You") => "you offered".to_string(),
-                Some(s) => format!("offered by {s}"),
-                None => "owner not confirmed".to_string(),
-            };
-            (Kind::Action, job, format!(" ({who})"))
-        }
-        None => (Kind::Action, text, String::new()),
-    }
+/// "Someone" reads badly in minutes: "Someone suggested a coffee van." → "One person suggested a coffee van."
+fn impersonal(text: &str) -> String {
+    let t = without_someone(text).unwrap_or_else(|| match SOMEONE.iter().find_map(|s| strip_prefix_ci(text, s).filter(|r| r.starts_with(' '))) {
+        Some(rest) => format!("One person{rest}"),
+        None => text.to_string(),
+    });
+    let t = t.replace("If someone", "If anyone").replace("if someone", "if anyone");
+    t.replace("someone else", "another person").replace("someone", "a person").replace("somebody", "a person").replace("Someone", "A person").replace("Somebody", "A person")
 }
 
 fn days(text: &str) -> HashSet<String> {
     words(text).into_iter().map(|w| w.trim_end_matches('s').to_string()).filter(|w| DAYS_AND_MONTHS.contains(&w.as_str())).collect()
 }
 
-/// Two facts that say the same thing: most words shared, and no number, day or "not" of the first
+/// Two facts that say the same thing: nearly all words shared (in a short one all of them: "the hall is
+/// free" isn't "the gym is free"), and no number, day or "not" of the first
 /// that the second lacks. (`a` can then be dropped.)
 fn covered_by(a: &str, b: &str) -> bool {
     let (ca, cb) = (content(a), content(b));
     ca.len() >= 2
-        && ca.intersection(&cb).count() * 4 >= ca.len() * 3
+        && ca.difference(&cb).count() * 5 <= ca.len()
         && number_values(a).is_subset(&number_values(b))
         && days(a).is_subset(&days(b))
         && negated(a) == negated(b)
@@ -587,9 +685,9 @@ const DAYS_AND_MONTHS: &[&str] = &[
     "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "april", "june", "july", "august",
     "september", "october", "november", "december",
 ];
-const AGREEMENT: &[&str] = &["agreed", "decided", "decision", "approved", "consensus", "unanimous"];
+const AGREEMENT: &[&str] = &["agreed", "decided", "approved", "consensus", "unanimous"];
 /// Capitalised words the model adds by itself that aren't anyone's name.
-const NOT_NAMES: &[&str] = &["i", "english", "australian", "year", "grade", "term", "week", "pe", "mum", "dad"];
+const NOT_NAMES: &[&str] = &["i", "english", "french", "italian", "german", "spanish", "japanese", "chinese", "indonesian", "auslan", "australian", "year", "grade", "term", "week", "pe", "mum", "dad"];
 
 /// What in this point the reader should check: numbers, days and names that this part of the
 /// transcript never mentions, and any claim of agreement. `known`: text whose words count as
@@ -642,16 +740,6 @@ fn drop_invented_currency(text: &str, lines: &[Source]) -> String {
 
 // ---- the minutes ------------------------------------------------------------------------------
 
-/// " [12:34]" or " [1:02:03]".
-fn stamp(ms: Option<u64>) -> String {
-    let Some(s) = ms.map(|ms| ms / 1000) else { return String::new() };
-    if s >= 3600 {
-        format!(" [{}:{:02}:{:02}]", s / 3600, s % 3600 / 60, s % 60)
-    } else {
-        format!(" [{:02}:{:02}]", s / 60, s % 60)
-    }
-}
-
 /// The text without a time at its end ("… [12:34]").
 pub fn strip_stamp(text: &str) -> &str {
     let t = text.trim_end();
@@ -679,217 +767,220 @@ fn tidy_notes(notes: &str) -> Vec<String> {
 #[derive(Debug, Clone)]
 struct Item {
     kind: Kind,
-    topic: String,
     text: String,
     who: String,
     check: Vec<String>,
-    at: Option<u64>,
 }
 
 struct Topic {
     title: String,
-    bullets: Vec<String>,
+    text: String,
+    check: Vec<String>,
 }
 
-/// Collects the facts of one meeting, then the grouping, and writes the Markdown.
+/// Collects the model's answers, checks them and writes the Markdown.
 #[derive(Default)]
 pub struct Minutes {
-    items: Vec<Item>,
     topics: Vec<Topic>,
+    /// Names of the smaller topics.
+    also: Vec<String>,
+    items: Vec<Item>,
+    overview: String,
+    /// Key dates (only in minutes written in one go), with what to check.
+    dates: Vec<(String, Vec<String>)>,
 }
 
-fn bullet(text: &str, check: &[String], at: Option<u64>) -> String {
+fn bullet(text: &str, check: &[String]) -> String {
     let check = if check.is_empty() { String::new() } else { format!("{CHECK_OPEN}{})", check.join(", ")) };
-    format!("- {text}{check}{}", stamp(at))
+    format!("- {text}{check}")
 }
 
-impl Item {
-    fn line(&self) -> String {
-        bullet(&format!("{}{}", self.text, self.who), &self.check, self.at)
+/// Wordy starts, and what to write instead.
+const LEAD_INS: &[(&str, &str)] = &[
+    ("There is a need to ", "The team needs to "),
+    ("There is a need for ", "The team needs "),
+    ("There was a suggestion to ", "It was suggested to "),
+    ("There is a suggestion to ", "It was suggested to "),
+    ("There is a concern that ", "One concern is that "),
+    ("There are concerns that ", "One concern is that "),
+];
+/// "The team needs to …" is a wish until it is settled.
+const WISHES: &[&str] = &["The team needs", "The team should", "The group needs", "Teachers need", "Staff need", "There needs", "One concern", "The plan is to"];
+/// Somebody's own job hunt, told before the meeting got going. The model was told to leave it out.
+const PRIVATE: &[&str] = &["applied for a job", "applied for jobs", "applying for jobs", "applying for a job", "job application", "job applications"];
+/// A bullet that starts like this only says that something was talked about.
+const EMPTY_STARTS: &[&str] = &[
+    "There is a discussion", "There was a discussion", "There is discussion", "There was discussion", "Discussion ", "The meeting covered", "The team discussed",
+    "The group discussed",
+];
+
+fn plain_start(text: &str) -> String {
+    LEAD_INS.iter().find_map(|(a, b)| strip_prefix_ci(text, a).map(|r| format!("{b}{r}"))).unwrap_or_else(|| text.to_string())
+}
+
+/// "### 1. Student progress/Highlights" → "Student progress and highlights"
+fn tidy_title(line: &str) -> String {
+    let t = line.trim_matches(['#', '*', ' ', ':', '.']);
+    let t = strip_marker(strip_prefix_ci(t, "Topic:").unwrap_or(t)).trim_matches(['*', ' ', ':']);
+    let mut parts: Vec<String> = t.split('/').map(|p| p.trim().to_string()).collect();
+    if parts.len() < 2 || parts.iter().any(|p| p.len() < 2) {
+        return t.to_string(); // "Year 5/6"
     }
-}
-
-/// The text of a bullet and the facts it cites: "One sentence [1, 4]."
-fn cited(line: &str) -> (String, Vec<usize>) {
-    let (mut text, mut ids) = (String::new(), Vec::new());
-    let mut rest = line;
-    while let Some((before, after)) = rest.split_once('[') {
-        let Some((inside, tail)) = after.split_once(']') else { break };
-        text.push_str(before);
-        if !inside.is_empty() && inside.chars().all(|c| c.is_ascii_digit() || c == ',' || c == ' ') {
-            ids.extend(inside.split(',').filter_map(|n| n.trim().parse::<usize>().ok()));
-        } else {
-            text.push_str(&format!("[{inside}]"));
+    for p in parts.iter_mut().skip(1) {
+        // "PE" keeps its capitals.
+        if !p.chars().take(2).all(char::is_uppercase) {
+            let mut c = p.chars();
+            *p = c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default();
         }
-        rest = tail;
     }
-    text.push_str(rest);
-    (tidy_sentence(&text.replace(" .", ".").replace(" ,", ",")), ids)
-}
-
-/// Does the bullet say what these facts say? Same numbers, days, names, "not" and "might"; most of
-/// the words of each fact; few words of its own.
-fn faithful(text: &str, facts: &[&Item]) -> bool {
-    let source: Vec<Source> =
-        facts.iter().map(|f| Source { start_ms: None, speaker: None, text: format!("{}. {}", f.topic, f.text) }).collect();
-    let all = facts.iter().map(|f| f.text.as_str()).collect::<Vec<_>>().join(" ");
-    let with_topics = source.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ");
-    let have = words(&with_topics);
-    let new_claim = to_check(text, &source, "").iter().any(|c| !have.contains(&c.trim_matches(['“', '”']).to_lowercase()));
-    let (mine, theirs) = (content(text), content(&with_topics));
-    !new_claim
-        && number_values(&all).is_subset(&number_values(text))
-        && days(&all).is_subset(&days(text))
-        && negated(&all) == negated(text)
-        && hedged(&all) == hedged(text)
-        && all.matches("(please check)").count() <= text.matches("(please check)").count()
-        && mine.difference(&theirs).count() * 3 <= mine.len()
-        && facts.iter().all(|f| {
-            let c = content(&f.text);
-            c.intersection(&mine).count() * 2 >= c.len()
-        })
+    let last = parts.pop().unwrap_or_default();
+    format!("{} and {last}", parts.join(", "))
 }
 
 impl Minutes {
-    /// Adds the model's facts for one part of the transcript. `known`: see `to_check`.
-    pub fn add(&mut self, raw: &str, cut: bool, part: &[Source], known: &str) {
-        for mut fact in parse(raw, cut) {
-            fact.text = drop_invented_currency(&fact.text, part);
-            let at = locate_topic(&format!("{} {}", fact.topic, fact.text), part).and_then(|i| part[i].start_ms);
-            let mut check = to_check(&fact.text, part, known);
-            let (kind, text, who) = settle(&fact, part);
-            if kind != Kind::Point {
-                check.retain(|c| !c.starts_with('“')); // "decided": the heading already says please confirm
-            }
-            self.push(Item { kind, topic: fact.topic, text, who, check, at });
+    /// One topic: the lines it came from, and what they say. It is only named if none of the lines is in
+    /// the transcript, or if the model ran out of room (`cut`). `known`: see `to_check`.
+    pub fn add_topic(&mut self, title: String, raw: &str, cut: bool, lines: &[Source], known: &str) {
+        let raw = raw.replace("**", "");
+        let (shown, text) = raw.split_once("SUMMARY").unwrap_or(("", ""));
+        let text = text.trim_start_matches([':', ' ', '\n']).lines().next().unwrap_or("");
+        let found = shown.lines().map(str::trim).filter(|l| strip_marker(l) != *l).any(|l| find_quote(strip_marker(l), lines).is_some());
+        let text = tidy_sentence(&drop_invented_currency(text, lines));
+        let empty = says_nothing(&text) || has_phrase(&text, PRIVATE) || EMPTY_STARTS.iter().any(|e| strip_prefix_ci(&text, e).is_some());
+        if cut || !found || empty {
+            return self.name(title, lines, known);
+        }
+        let text = impersonal(&plain_start(&text));
+        if !self.topics.iter().any(|t| covered_by(&text, &t.text)) {
+            let check = to_check(&text, lines, known);
+            // "Finance (budget, carpet)": the sentence has the details.
+            let title = title.split_once(" (").map_or(title.as_str(), |(t, _)| t).to_string();
+            self.topics.push(Topic { title, text, check });
         }
     }
 
-    /// Keeps one of two facts that say the same (parts overlap, and the model repeats itself). A
-    /// point already said by a decision or an action is dropped too, but never the other way round.
-    fn push(&mut self, new: Item) {
-        let rank = |k: Kind| if k == Kind::Point { 0 } else { 1 };
-        if self.items.iter().any(|old| rank(old.kind) >= rank(new.kind) && covered_by(&new.text, &old.text)) {
-            return;
-        }
-        self.items.retain(|old| rank(old.kind) > rank(new.kind) || !covered_by(&old.text, &new.text));
-        self.items.push(new);
-    }
-
-    /// Short questions about which words look misheard, a few facts at a time.
-    pub fn misheard_prompts(&self) -> Vec<String> {
-        self.items.chunks(MISHEARD_BATCH).map(|c| misheard_prompt(&c.iter().map(|i| i.text.as_str()).collect::<Vec<_>>())).collect()
-    }
-
-    /// Marks the words the model named "please check". Anything that isn't in a fact is ignored.
-    pub fn mark_misheard(&mut self, raw: &str) {
-        for l in raw.lines() {
-            let l = strip_marker(l).trim_matches(|c: char| !c.is_alphanumeric());
-            let l = strip_prefix_ci(l, "the ").unwrap_or(l);
-            let w = words(l);
-            // One ordinary word ("football") was always a false alarm.
-            let ordinary = w.len() == 1 && l.chars().all(|c| !c.is_uppercase());
-            if w.is_empty() || w.len() > 5 || ordinary || l.eq_ignore_ascii_case("none") {
-                continue;
-            }
-            for item in self.items.iter_mut().filter(|i| has_phrase(&i.text, &[&w.join(" ")])) {
-                if !item.check.iter().any(|c| c == l) {
-                    item.check.push(l.to_string());
-                }
-            }
+    /// Names a smaller topic, unless most of its words are in one the minutes already have.
+    pub fn name(&mut self, topic: String, lines: &[Source], known: &str) {
+        let c = content(&topic);
+        let told = |text: &str| c.intersection(&content(text)).count() * 3 >= c.len() * 2;
+        if !c.is_empty() && to_check(&topic, lines, known).is_empty() && !self.topics.iter().any(|t| told(&format!("{} {}", t.title, t.text))) && !self.also.iter().any(|a| told(a)) {
+            self.also.push(topic);
         }
     }
 
-    fn points(&self) -> Vec<&Item> {
-        self.items.iter().filter(|i| i.kind == Kind::Point).collect()
-    }
-
-    /// One prompt for each batch of points to group (none for a single point).
-    pub fn group_prompts(&self) -> Vec<String> {
-        let points = self.points();
-        if points.len() < 2 {
-            return Vec::new();
-        }
-        points.chunks(group_size(points.len())).map(group_prompt).collect()
-    }
-
-    /// Adds the model's grouping of batch `index` (in the order of `group_prompts`).
-    pub fn group(&mut self, index: usize, raw: &str, cut: bool) {
-        let points = self.points();
-        let size = group_size(points.len());
-        let batch: Vec<Item> = points.into_iter().skip(index * size).take(size).cloned().collect();
-        let mut lines: Vec<&str> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    /// The model's decisions, actions or questions of one block: sentence | "words said".
+    pub fn add_list(&mut self, kind: Kind, raw: &str, cut: bool, lines: &[Source], known: &str, blocks: usize) {
+        let before = self.items.len();
+        let mut rows: Vec<&str> = raw.lines().map(strip_marker).filter(|l| l.contains('|')).collect();
         if cut {
-            lines.pop();
+            rows.pop();
         }
-        let mut used: HashSet<usize> = HashSet::new();
-        let mut title = OTHER_TOPIC.to_string();
-        for l in lines {
-            if l.starts_with('#') || (l.starts_with("**") && l.ends_with("**")) {
-                title = l.trim_matches(['#', '*', ' ', ':']).to_string();
+        for l in rows {
+            let Some((text, shown)) = l.split_once('|') else { continue };
+            let (text, named) = split_owner(text);
+            let text = impersonal(&plain_start(&tidy_sentence(&drop_invented_currency(text, lines))));
+            let near = |at: &Range<usize>, before: usize, after: usize| &lines[at.start.saturating_sub(before)..(at.end + after).min(lines.len())];
+            let proves = |at: &Range<usize>| match kind {
+                Kind::Decision => said(near(at, 0, 3), VOTE_CUES) || said(near(at, 0, 0), DECISION_CUES),
+                Kind::Action => said(near(at, 1, 1), ACTION_CUES),
+                Kind::Question => near(at, 0, 0).iter().any(|l| l.text.contains('?')) || said(near(at, 0, 0), OPEN_CUES),
+            };
+            // One pair of quotes, or several joined with "and".
+            let shown = shown.replace(['“', '”'], "\"");
+            let quoted = shown.split('"').filter_map(|q| find_quote(q, lines)).find(proves);
+            let Some(at) = quoted.or_else(|| (kind == Kind::Decision).then(|| find_motion(&text, lines)).flatten()) else { continue };
+            let full = match kind {
+                Kind::Question => self.items.iter().filter(|i| i.kind == kind).count() >= MAX_QUESTIONS,
+                Kind::Action => self.items.len() - before >= max_actions(blocks),
+                Kind::Decision => false,
+            };
+            // "Determine the exact structure." isn't a question, and "you move on, you need to prepare" is the chair
+            // letting people go.
+            let off = (kind == Kind::Question && !text.ends_with('?')) || (kind == Kind::Action && said(near(&at, 0, 0), &["move on"]));
+            // Still somebody talking: "Prepare your space".
+            let copied = has_phrase(&text, &["i", "i'll", "i'm", "let's", "we'll", "your"]);
+            let wish = kind == Kind::Decision && (hedged(&text) || has_phrase(&text, &["should", "to decide"]) || WISHES.iter().any(|w| text.starts_with(w)));
+            if full || off || copied || wish || says_nothing(&text) || self.items.iter().any(|i| (i.kind == kind || kind == Kind::Question) && covered_by(&text, &i.text)) {
                 continue;
             }
-            let (text, ids) = cited(strip_marker(l));
-            let mut ids: Vec<usize> = ids.into_iter().filter(|n| (1..=batch.len()).contains(n)).map(|n| n - 1).collect();
-            ids.sort();
-            ids.dedup();
-            if ids.is_empty() || ids.iter().all(|i| used.contains(i)) {
-                continue;
-            }
-            let facts: Vec<&Item> = ids.iter().map(|&i| &batch[i]).collect();
-            if faithful(&text, &facts) {
-                let mut check: Vec<String> = Vec::new();
-                for c in facts.iter().flat_map(|f| &f.check) {
-                    if !check.contains(c) {
-                        check.push(c.clone());
-                    }
-                }
-                self.place(&title, bullet(&text, &check, facts.iter().filter_map(|f| f.at).min()));
-            } else {
-                for &i in ids.iter().filter(|i| !used.contains(i)) {
-                    self.place(&title, batch[i].line());
-                }
-            }
-            used.extend(ids);
-        }
-        for (_, left) in batch.iter().enumerate().filter(|(i, _)| !used.contains(i)) {
-            self.place(OTHER_TOPIC, left.line());
+            let mut check = to_check(&text, lines, known);
+            check.retain(|c| !c.starts_with('“')); // "agreed": checked above
+            let who = if kind == Kind::Action { owner(named, &text, near(&at, 0, 0), near(&at, 2, 2), known) } else { String::new() };
+            let text = if who.is_empty() { text } else { text.trim_end_matches('.').to_string() };
+            self.items.push(Item { kind, text, who, check });
         }
     }
 
-    /// Puts a bullet under its topic; a full topic spills into "Other points".
-    fn place(&mut self, title: &str, line: String) {
-        let first = title.split_whitespace().next().unwrap_or("").to_lowercase();
-        let other = ["", "other", "others", "general", "miscellaneous", "additional"].contains(&first.as_str());
-        let mut title = if other { OTHER_TOPIC } else { title };
-        let find = |s: &Self, t: &str| s.topics.iter().position(|x| x.title.eq_ignore_ascii_case(t));
-        if title != OTHER_TOPIC && find(self, title).is_some_and(|i| self.topics[i].bullets.len() >= BULLETS_PER_TOPIC) {
-            title = OTHER_TOPIC;
+    /// "I move that …" and then "Carried" is always a decision, also when the model left it out. It is given in the
+    /// words of the person who moved it.
+    pub fn add_carried_motions(&mut self, lines: &[Source]) {
+        for (i, l) in lines.iter().enumerate() {
+            let lower = l.text.to_ascii_lowercase();
+            let Some(at) = lower.find("i move that ") else { continue };
+            let moved = sentences(&l.text[at + "i move that ".len()..]).first().map_or("", |s| s.trim_end_matches(['.', ',', '?', '!'])).to_string();
+            let after = &lines[i..(i + 4).min(lines.len())];
+            let want = content(&moved);
+            let listed = self.items.iter().any(|x| x.kind == Kind::Decision && want.intersection(&content(&x.text)).count() * 2 >= want.len());
+            if want.len() >= 2 && !listed && said(after, &["carried"]) && !said(after, &["lost", "not carried"]) {
+                self.items.push(Item { kind: Kind::Decision, text: format!("Motion carried: \"{moved}\"."), who: String::new(), check: Vec::new() });
+            }
         }
-        match find(self, title) {
-            Some(i) => self.topics[i].bullets.push(line),
-            None => self.topics.push(Topic { title: title.to_string(), bullets: vec![line] }),
+    }
+
+    /// Asks the teacher about the numbers that were hidden from the model.
+    pub fn ask_about_numbers(&mut self, lines: &[Source]) {
+        for l in lines {
+            let toks: Vec<&str> = l.text.split_whitespace().collect();
+            if let Some((i, j)) = bare_change(&toks) {
+                let said = toks[i.saturating_sub(CLAIM_WORDS)..j].join(" ");
+                let text = format!("What is this number? \"{}\"", said.trim_end_matches(['.', ',', '?', '!']));
+                self.items.push(Item { kind: Kind::Question, text, who: String::new(), check: Vec::new() });
+            }
         }
+    }
+
+    /// For a meeting read in several blocks: the overview is written from the finished key points.
+    pub fn overview_prompt(&self) -> Option<String> {
+        let list: Vec<String> = self.topics.iter().map(|t| format!("- {}: {}", t.title, t.text)).collect();
+        (!list.is_empty())
+            .then(|| format!("These are the key points of a school meeting.\n\n{}\n\n{}", list.join("\n"), OVERVIEW_PROMPT.replacen("Last, write", "Write", 1)))
+    }
+
+    /// Keeps the sentences of the model's overview that add no number, day or name of their own.
+    pub fn set_overview(&mut self, raw: &str, lines: &[Source], known: &str) {
+        let text = raw.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.ends_with(':')).collect::<Vec<_>>().join(" ");
+        let fine = |s: &&str| words(s).len() >= 4 && !has_phrase(s, VAGUE) && to_check(s, lines, known).is_empty();
+        self.overview = sentences(&text.replace("**", "")).into_iter().filter(fine).take(3).map(impersonal).collect::<Vec<_>>().join(" ");
     }
 
     /// `notes`: the teacher's own notes, shown as typed.
-    pub fn finish(mut self, template: &Template, notes: Option<&str>) -> String {
+    pub fn finish(self, template: &Template, notes: Option<&str>) -> String {
         let list = |k: Kind| {
-            let l: Vec<String> = self.items.iter().filter(|i| i.kind == k).map(Item::line).collect();
-            if l.is_empty() { "None found. Check the transcript if you expected some.".to_string() } else { l.join("\n") }
+            let l: Vec<String> = self.items.iter().filter(|i| i.kind == k).map(|i| bullet(&format!("{}{}", i.text, i.who), &i.check)).collect();
+            if l.is_empty() { NONE.to_string() } else { l.join("\n") }
         };
-        let (decisions, actions) = (list(Kind::Decision), list(Kind::Action));
-        self.topics.sort_by_key(|t| t.title == OTHER_TOPIC); // stable: "Other points" goes last
-        let points = if self.topics.iter().any(|t| t.title != OTHER_TOPIC) {
-            self.topics.iter().map(|t| format!("### {}\n{}", t.title, t.bullets.join("\n"))).collect::<Vec<_>>().join("\n\n")
-        } else if self.points().is_empty() {
-            "No other points were found. Check the transcript.".to_string()
+        // One bullet for each topic: a heading for each made short minutes look long.
+        let row = |t: &Topic| if t.title.is_empty() { bullet(&t.text, &t.check) } else { bullet(&format!("**{}:** {}", t.title, t.text), &t.check) };
+        let topics: Vec<String> = self.topics.iter().map(row).collect();
+        let points = if topics.is_empty() { NONE.to_string() } else { topics.join("\n") };
+        let mut out = if self.overview.is_empty() { String::new() } else { format!("## {OVERVIEW_HEADING}\n{}\n\n", self.overview) };
+        let dates = if self.dates.is_empty() {
+            String::new()
         } else {
-            // Not grouped (a single point, or the model didn't manage it).
-            let with_topic = |i: &Item| if i.topic.is_empty() { i.text.clone() } else { format!("**{}** — {}", i.topic, i.text) };
-            self.points().into_iter().map(|i| bullet(&with_topic(i), &i.check, i.at)).collect::<Vec<_>>().join("\n")
+            format!("## {}\n{}\n\n", brief::DATES_HEADING, self.dates.iter().map(|(d, c)| bullet(d, c)).collect::<Vec<_>>().join("\n"))
         };
-        let mut out = format!("## {DECISIONS_HEADING}\n{decisions}\n\n## {ACTIONS_HEADING}\n{actions}\n\n## {}\n{points}", template.heading);
+        out.push_str(&format!(
+            "## {}\n{points}\n\n{dates}## {DECISIONS_HEADING}\n{}\n\n## {ACTIONS_HEADING}\n{}",
+            template.heading,
+            list(Kind::Decision),
+            list(Kind::Action),
+        ));
+        if self.items.iter().any(|i| i.kind == Kind::Question) {
+            out.push_str(&format!("\n\n## {QUESTIONS_HEADING}\n{}", list(Kind::Question)));
+        }
+        if !self.also.is_empty() {
+            out.push_str(&format!("\n\n## {ALSO_HEADING}\n{}", self.also.iter().map(|t| format!("- {t}")).collect::<Vec<_>>().join("\n")));
+        }
         if let Some(n) = notes.map(tidy_notes).filter(|n| !n.is_empty()) {
             out.push_str(&format!("\n\n## {NOTES_HEADING}\n"));
             out.push_str(&n.iter().map(|l| format!("- {l}")).collect::<Vec<_>>().join("\n"));
@@ -898,53 +989,54 @@ impl Minutes {
     }
 }
 
-fn misheard_prompt(texts: &[&str]) -> String {
-    format!(
-        "These sentences come from a school meeting written down by speech recognition. Sometimes it hears a name or term wrong and writes \
-other words that make no sense there, for example \"the Blue Vent app\".\n\n\
-Which words below look misheard? Copy each one exactly, one per line, at most 5. Ordinary words and people's names are fine, so leave them \
-out. If nothing looks misheard, write NONE.\n\nSentences:\n- {}",
-        texts.join("\n- ")
-    )
+/// "Order whiteboards (Priya)" → the job, and who.
+fn split_owner(text: &str) -> (&str, &str) {
+    let t = text.trim().trim_end_matches('.');
+    match t.strip_suffix([')', ']']).and_then(|r| r.rfind(['(', '[']).map(|i| (r[..i].trim(), r[i + 1..].trim()))) {
+        Some((job, who)) if who != "please check" => (job, who),
+        _ => (text.trim(), ""),
+    }
 }
 
-/// Even batches of at most `GROUP_MAX`.
-fn group_size(points: usize) -> usize {
-    points.div_ceil(points.div_ceil(GROUP_MAX).max(1)).max(1)
-}
-
-fn group_prompt(facts: &[&Item]) -> String {
-    let list: String = facts
-        .iter()
-        .enumerate()
-        .map(|(i, f)| if f.topic.is_empty() { format!("{}. {}\n", i + 1, f.text) } else { format!("{}. {}: {}\n", i + 1, f.topic, f.text) })
-        .collect();
-    format!(
-        "Below are numbered facts from one meeting. Some say the same thing twice. Turn them into short minutes, grouped by topic.\n\n\
-Write it like this:\n## Topic\n- One sentence. [1, 4]\n\n\
-Rules:\n\
-- Put facts about the same thing under one topic, even if they are far apart in the list.\n\
-- Write 1 to {BULLETS_PER_TOPIC} bullets for each topic. Join facts that say the same thing into one bullet.\n\
-- End every bullet with the numbers of the facts it comes from, in square brackets. Use every fact.\n\
-- Keep the days, numbers, names and reasons exactly as they are. Keep \"suggested\", \"might\" and \"not\". Keep (please check).\n\
-- Add nothing that is not in the facts.\n\nFacts:\n{}",
-        list.trim_end()
-    )
+/// Who does a job: the speaker who offered, or a name the model gave if it was said nearby.
+/// "" when the job itself says who.
+fn owner(named: &str, text: &str, quoted: &[Source], near: &[Source], known: &str) -> String {
+    const OFFERS: &[&str] = &["i'll", "i will", "i can", "i'm gonna", "i'm going to", "let me"];
+    let offer = quoted.iter().find(|l| has_phrase(&l.text, OFFERS)).and_then(|l| l.speaker.as_deref());
+    // "Others" is everyone on the far side of a call, and "You" everyone in the room with the laptop.
+    if let Some(s) = offer.filter(|s| *s != "Others" && *s != "You") {
+        return format!(" — {s}");
+    }
+    let heard = near.iter().map(|l| l.text.as_str()).chain([known]).collect::<Vec<_>>().join(" . ");
+    let name = words(named).join(" ");
+    // A name, not words somebody said: "(I'm gonna share it)" is no owner.
+    let spoken = named.contains(['\'', '’']) || words(named).len() > 3 || words(named).first().is_some_and(|w| w == "i");
+    let real = !spoken
+        && named.chars().next().is_some_and(char::is_uppercase)
+        && !["Others", "You", "Speaker", "The ", "A ", "Some", "Every", "Any", "Staff", "Teacher"].iter().any(|x| named == *x || (x.len() > 1 && named.starts_with(x)));
+    if real && has_phrase(&heard, &[&name]) {
+        return if has_phrase(text, &[&name]) { String::new() } else { format!(" — {named}") };
+    }
+    " — owner not confirmed".to_string()
 }
 
 /// Minutes split for an edit tool: what comes before the sections it may reword, those sections, and
-/// what comes after. Decisions, action items and the teacher's own notes are never reworded.
+/// the rest. Decisions, action items, everything after them and the teacher's own notes are never reworded.
 pub fn split_for_rewrite(markdown: &str) -> (String, String, String) {
     let (mut before, mut open, mut after) = (Vec::new(), Vec::new(), Vec::new());
     let mut keep = false;
     for l in markdown.lines() {
-        if let Some(h) = l.trim().strip_prefix("## ") {
-            keep = [DECISIONS_HEADING, ACTIONS_HEADING, NOTES_HEADING, OLD_TASKS_HEADING].contains(&h.trim());
+        if let Some(h) = l.trim().strip_prefix("## ").map(str::trim) {
+            // Minutes in another language have their headings in that language.
+            let h = crate::languages::english_heading(h);
+            keep = [brief::DATES_HEADING, DECISIONS_HEADING, ACTIONS_HEADING, QUESTIONS_HEADING, ALSO_HEADING, NOTES_HEADING].contains(&h) || OLD_FIXED.contains(&h);
         }
-        match (keep, open.is_empty()) {
-            (false, _) => open.push(l),
-            (true, true) => before.push(l),
-            (true, false) => after.push(l),
+        if !open.is_empty() && (keep || !after.is_empty()) {
+            after.push(l);
+        } else if keep {
+            before.push(l);
+        } else {
+            open.push(l);
         }
     }
     let join = |v: Vec<&str>| v.join("\n").trim().to_string();
@@ -992,143 +1084,6 @@ mod tests {
     }
 
     #[test]
-    fn parts_grow_with_the_meeting() {
-        assert_eq!((part_tokens(300), part_tokens(3_000), part_tokens(13_000)), (PART_MIN, 500, PART_MAX));
-    }
-
-    #[test]
-    fn reads_the_layouts_the_model_has_used() {
-        let raw = "Here are the 5 most important facts from the transcript:\n\n\
-DECISION | Soft drink | Soft drink comes off the menu from term four.\n\
-**ACTION** | Forms | someone will print the forms\n\
-- KIND | Reading | Sofia's reading is at level eighteen.\n\
-SUGGESTION | Van | Someone suggested a coffee van.\n\
-DATE: Next meeting | The next meeting is on the ninth.\n\
-RESULT | Energy test | The results from the energy test were discussed.\n\
-CONCERN | Roof | The roof in block C is";
-        let f = parse(raw, true);
-        assert_eq!(f.iter().map(|f| f.kind).collect::<Vec<_>>(), [Kind::Decision, Kind::Action, Kind::Point, Kind::Point, Kind::Point]);
-        assert_eq!(f[1].text, "Someone will print the forms.");
-        assert_eq!((f[4].topic.as_str(), f[4].text.as_str()), ("Next meeting", "The next meeting is on the ninth."));
-        assert_eq!(parse("The group talked about the hall floor.", false).len(), 1, "no layout: shown rather than lost");
-        for nothing in ["", "ACTION |", "é", "**", "|", "DATE"] {
-            assert!(parse(nothing, false).is_empty(), "{nothing}");
-        }
-    }
-
-    fn settled(kind: Kind, topic: &str, text: &str, lines: &[&str]) -> (Kind, String, String) {
-        settle(&Fact { kind, topic: topic.into(), text: text.into() }, &src(lines))
-    }
-
-    #[test]
-    fn decisions_need_words_that_settle_something() {
-        let canteen = ["The committee wants soft drink off the menu", "I move that we take soft drink off the menu from term four", "Seconded", "Carried"];
-        assert_eq!(settled(Kind::Decision, "Soft drink", "Soft drink comes off the menu from term four.", &canteen).0, Kind::Decision);
-        let price = ["let's do that thing first", "so the publisher is putting the price up to fifty two dollars a book", "from what", "from forty one", "that's ridiculous"];
-        assert_eq!(settled(Kind::Decision, "Textbook", "The publisher is putting the price of a book up to fifty two dollars.", &price).0, Kind::Point);
-        assert_eq!(settled(Kind::Decision, "Soft drink", "It was suggested to take soft drink off the menu.", &canteen).0, Kind::Point);
-    }
-
-    #[test]
-    fn actions_say_who_only_when_the_transcript_does() {
-        let l = ["The forms are on paper", "I'll print the forms and put them in your pigeon holes tomorrow", "Thanks"];
-        let text = "Someone will print the forms and put them in the pigeon holes tomorrow.";
-        let want = "Print the forms and put them in the pigeon holes tomorrow.";
-        assert_eq!(settled(Kind::Action, "Forms", text, &l), (Kind::Action, want.into(), " (owner not confirmed)".into()));
-        assert_eq!(settled(Kind::Decision, "Forms", text, &l).0, Kind::Action, "a job, whatever the model called it");
-        let mut s = src(&l);
-        s[1].speaker = Some("Ms Lee".into());
-        let fact = Fact { kind: Kind::Action, topic: "Forms".into(), text: text.into() };
-        assert!(settle(&fact, &s).2.ends_with("(offered by Ms Lee)"));
-        s[1].speaker = Some("Others".into());
-        assert!(settle(&fact, &s).2.ends_with("(owner not confirmed)"));
-        // Something that happened, or might, isn't a job.
-        let did = ["I did it three times a week with a group of eight"];
-        assert_eq!(settled(Kind::Action, "Reading", "Someone did it three times a week with a group of eight.", &did).0, Kind::Point);
-        let toilets = ["The toilets will be finished by the end of the month", "I will let you know"];
-        assert_eq!(settled(Kind::Action, "Toilets", "The toilets will be finished by the end of the month.", &toilets).0, Kind::Point);
-        assert_eq!(settled(Kind::Action, "Forms", "Someone might print the forms tomorrow.", &l).0, Kind::Point);
-    }
-
-    fn with_points(texts: &[(&str, &str)]) -> Minutes {
-        let mut m = Minutes::default();
-        for (i, (topic, text)) in texts.iter().enumerate() {
-            m.push(Item { kind: Kind::Point, topic: topic.to_string(), text: text.to_string(), who: String::new(), check: vec![], at: Some(i as u64 * 60_000) });
-        }
-        m
-    }
-
-    #[test]
-    fn repeated_facts_are_kept_once() {
-        let m = with_points(&[
-            ("Forms", "Medical forms will be on paper this year."),
-            ("Forms", "Medical forms will be on paper this year because the site wants them."),
-            ("Forms", "Medical forms will be on paper."),
-            ("Average", "The average was sixty two."),
-            ("Average", "The average was fifty five."),
-        ]);
-        let t: Vec<&str> = m.items.iter().map(|i| i.text.as_str()).collect();
-        assert_eq!(t, ["Medical forms will be on paper this year because the site wants them.", "The average was sixty two.", "The average was fifty five."]);
-    }
-
-    #[test]
-    fn grouping_joins_facts_but_cannot_change_or_lose_them() {
-        let mut m = with_points(&[
-            ("Carnival", "The carnival moved to Thursday because the oval is being resurfaced."),
-            ("Carnival", "The carnival is no longer on Friday."),
-            ("Bus", "The bus leaves at nine."),
-            ("Hall", "The hall is not free on Monday."),
-            ("Printer", "The printer upstairs is broken again."),
-        ]);
-        let p = m.group_prompts();
-        assert!(p.len() == 1 && p[0].ends_with("5. Printer: The printer upstairs is broken again."));
-        m.group(
-            0,
-            "## Sports Carnival\n- The carnival moved to Thursday, no longer Friday, because the oval is being resurfaced [1, 2].\n\n\
-## Transport\n- The bus leaves at ten. [3]\n- The hall is free on Monday. [4]\n- The trip is fun. [9]",
-            false,
-        );
-        let md = m.finish(templates::by_id(None), None);
-        assert!(
-            md.contains("### Sports Carnival\n- The carnival moved to Thursday, no longer Friday, because the oval is being resurfaced. [00:00]\n"),
-            "{md}"
-        );
-        assert!(md.contains("- The bus leaves at nine. [02:00]") && !md.contains("at ten"), "{md}");
-        assert!(md.contains("- The hall is not free on Monday. [03:00]") && !md.contains("fun"), "{md}");
-        assert!(md.ends_with("### Other points\n- The printer upstairs is broken again. [04:00]"), "{md}");
-    }
-
-    #[test]
-    fn topics_hold_three_bullets_and_long_lists_go_in_batches() {
-        let names = ["roof", "bus", "hall", "oval", "canteen"];
-        let texts: Vec<String> = names.iter().map(|n| format!("The {n} needs fixing soon.")).collect();
-        let mut m = with_points(&texts.iter().map(|t| ("", t.as_str())).collect::<Vec<_>>());
-        let raw: String = texts.iter().enumerate().map(|(i, t)| format!("- {t} [{}]\n", i + 1)).collect();
-        m.group(0, &format!("## Repairs\n{raw}"), false);
-        let md = m.finish(templates::by_id(None), None);
-        let (repairs, other) = md.split_once("### Other points").unwrap();
-        assert_eq!((repairs.matches("needs fixing").count(), other.matches("needs fixing").count()), (3, 2));
-        assert_eq!((group_size(60), group_size(61), group_size(150), group_size(0)), (60, 31, 50, 1));
-    }
-
-    #[test]
-    fn misheard_words_are_marked_only_where_they_are() {
-        let mut m = with_points(&[("Kits", "The snow tell sense kits are still in the box."), ("Bus", "The bus leaves at nine.")]);
-        assert!(m.misheard_prompts()[0].ends_with("- The snow tell sense kits are still in the box.\n- The bus leaves at nine."));
-        m.mark_misheard("The snow tell sense kits\nBlue Vent app\n- \"snow tell sense kits\"\nNONE\nthe\nbus");
-        let md = m.finish(templates::by_id(None), None);
-        assert!(md.contains("in the box. (please check: snow tell sense kits) [00:00]") && md.matches("please check:").count() == 1, "{md}");
-    }
-
-    #[test]
-    fn unclear_words_stay_marked() {
-        let mut m = with_points(&[("App", "Students use the Olive Er (please check) app."), ("Bus", "The bus leaves at nine.")]);
-        m.group(0, "## App\n- Students use the Oliver app. [1]\n## Bus\n- The bus leaves at nine. [2]", false);
-        let md = m.finish(templates::by_id(None), None);
-        assert!(md.contains("Olive Er (please check) app.") && !md.contains("Oliver app"), "{md}");
-    }
-
-    #[test]
     fn numbers_match_however_they_are_written() {
         let s = src(&[
             "Enrolments are four hundred and twelve",
@@ -1160,38 +1115,197 @@ CONCERN | Roof | The roof in block C is";
     }
 
     #[test]
-    fn minutes_have_times_checks_and_the_teachers_notes() {
+    fn nobody_is_called_someone() {
+        for (a, b) in [
+            ("Someone suggested getting a coffee van.", "One person suggested getting a coffee van."),
+            ("Someone needs to ring the office.", "Ring the office."),
+            ("If someone swaps a duty, it goes on the sheet.", "If anyone swaps a duty, it goes on the sheet."),
+            ("The office needs somebody to check the cards.", "The office needs a person to check the cards."),
+            ("Dana will help.", "Dana will help."),
+        ] {
+            assert_eq!(impersonal(a), b);
+        }
+    }
+
+    #[test]
+    fn a_number_nobody_explained_goes_to_the_teacher() {
+        assert_eq!(hide_bare_change("It matters because the thing so now it's going up from three hundred to four. Big."), "It matters. Big.");
+        for same in ["It goes from 300 to 400 students.", "Open from nine to three.", "The fee goes from $300 to $400.", "From Monday to Friday", "from three hundred to"] {
+            assert_eq!(hide_bare_change(same), same);
+        }
+        let said = src(&["It goes from three hundred to four.", "Wow that's a big jump. Not cheap.", "It's a big increase in lates."]);
+        assert_eq!(text_of(&said).trim(), "It's a big increase in lates.");
+        let mut m = Minutes::default();
+        m.ask_about_numbers(&src(&["so now it's going up from three hundred to four. Big.", "It's on Monday."]));
+        assert!(m.finish(templates::by_id(None), None).ends_with("- What is this number? \"now it's going up from three hundred to four\""));
+    }
+
+    #[test]
+    fn quotes_must_be_in_the_transcript() {
+        let s = src(&["we talked about the bus", "um let's meet at a regular time", "on the timetable", "okay"]);
+        assert_eq!(find_quote("let's meet at a regular time on the timetable", &s), Some(1..3));
+        assert_eq!(find_quote("Let's meet at the regular time", &s), Some(1..2));
+        assert_eq!(find_quote("I don't know how we'll get there", &s), None);
+        assert_eq!(find_quote("the bus", &s), None, "too short to prove anything");
+        assert_eq!(find_quote("we talked about the bus", &[]), None);
+    }
+
+    #[test]
+    fn lists_keep_only_what_was_said() {
+        let mut s = src(&[
+            "okay let's hold the fete on the Saturday",
+            "agreed",
+            "the price is going up to fifty",
+            "that's a lot",
+            "it is what it is",
+            "I'll ring the bus company tomorrow",
+            "thanks",
+            "nice weather today",
+            "that's good",
+            "can you print the forms Dana",
+            "sure",
+            "right then",
+            "I don't know which hall yet",
+            "I say let's meet every week",
+            "yeah",
+            "you move on, you need to prepare the room",
+        ]);
+        s[5].speaker = Some("Ms Lee".into());
+        let mut m = Minutes::default();
+        let decisions = "Here they are:\n- The fete will be on Saturday. | \"good day\" and \"okay let's hold the fete on the Saturday\"\n\
+- The price will be 50. | \"the price is going up to fifty\"\n- The sports day will be on Monday. | \"okay so let's do it on the Monday then\"\n\
+- There is a need for a fete. | \"okay let's hold the fete on the Saturday\"\n- The group will meet every week. | \"I say let's meet every week\"";
+        m.add_list(Kind::Decision, decisions, false, &s, "", 1);
+        let actions = "- Ring the bus company tomorrow (?) | \"I'll ring the bus company tomorrow\"\n- Print the forms (Dana) | “can you print the forms Dana”\n\
+- Print the forms [Priya] | \"can you print the forms\"\n- Pay a lot of money (?) | \"that's a lot\"\n- Prepare the room for next year (?) | \"you need to prepare the room\"";
+        m.add_list(Kind::Action, actions, false, &s, "", 1);
+        m.add_list(Kind::Question, "- Work out the hall. | \"I don't know which hall yet\"\n- Which hall will it be in? | \"I don't know which hall yet\"\n- x | \"y", true, &s, "", 1);
+        let md = m.finish(templates::by_id(None), None);
+        assert!(md.contains("## Decisions\n- The fete will be on Saturday.\n\n"), "{md}");
+        assert!(md.contains("## Action items\n- Ring the bus company tomorrow — Ms Lee\n- Print the forms — Dana\n\n"), "{md}");
+        assert!(md.ends_with("## Open questions\n- Which hall will it be in?"), "{md}");
+        // Words somebody said in the owner's place are no name.
+        let said = src(&["I'm gonna share it", "Dana can share the document"]);
+        assert!(!owner("I'm gonna share it", "Share the document.", &said[..1], &said, "").contains("gonna"));
+        assert_eq!(owner("Dana", "Share the document.", &said[1..], &said, ""), " — Dana");
+    }
+
+    #[test]
+    fn a_carried_motion_is_found_without_its_words() {
+        let s = src(&[
+            "I move that long pants are an option for all students",
+            "second",
+            "all in favour, carried",
+            "motion to hire the hall to the dance school",
+            "all in favour, two, against, five",
+            "the motion is lost",
+            "some parents want a later start",
+            "thanks",
+        ]);
+        let mut m = Minutes::default();
+        let raw = "- Long pants are an option for all students. | \"Carried.\"\n- The hall will be hired to the dance school. | \"Carried.\"\n\
+- School will have a later start for parents. | \"Carried.\"";
+        m.add_list(Kind::Decision, raw, false, &s, "", 1);
+        let md = m.finish(templates::by_id(None), None);
+        assert!(md.contains("## Decisions\n- Long pants are an option for all students.\n\n"), "{md}");
+
+        let mut m = Minutes::default();
+        m.add_carried_motions(&s);
+        m.add_carried_motions(&s);
+        let md = m.finish(templates::by_id(None), None);
+        assert!(md.contains("## Decisions\n- Motion carried: \"long pants are an option for all students\".\n\n"), "{md}");
+    }
+
+    #[test]
+    fn a_job_can_follow_from_a_decision() {
+        let s = src(&["so we'll hold off on the shade sail until we have a second quote", "I'll chase up a second quote for the shade sail"]);
+        let mut m = Minutes::default();
+        m.add_list(Kind::Decision, "- The shade sail will be held off until a second quote is obtained. | \"we'll hold off on the shade sail\"", false, &s, "", 1);
+        m.add_list(Kind::Action, "- Chase up a second quote for the shade sail (?) | \"I'll chase up a second quote\"", false, &s, "", 1);
+        let md = m.finish(templates::by_id(None), None);
+        assert!(md.contains("- The shade sail will be held off") && md.contains("- Chase up a second quote for the shade sail — owner"), "{md}");
+    }
+
+    #[test]
+    fn minutes_follow_the_layout() {
         let s = src(&["Hello all", "The sports carnival moved to Thursday the twelfth", "because the oval is being resurfaced"]);
         let mut m = Minutes::default();
-        m.add("CHANGE | Sports carnival | The carnival moved to Friday because the oval is being resurfaced.", false, &s, "");
+        for t in listed_topics("WHO: staff\n**TOPICS:**\n1. Hello to all\n2. Carnival oval\n3. Job applications\n4. Desk for Priya\n") {
+            m.name(t, &s, "");
+        }
+        let shown = "LINES:\n- The sports carnival moved to Thursday\n- something else entirely here\n";
+        for (title, raw, cut) in [
+            ("Sports carnival", format!("{shown}\n**SUMMARY:** The carnival moved to Friday because the oval is being resurfaced."), false),
+            ("Oval (grass, paint)", format!("{shown}SUMMARY: There is a need to resurface the oval."), false),
+            ("Again", format!("{shown}SUMMARY: The carnival moved to Friday."), false),
+            ("Hall", format!("{shown}SUMMARY: There was a discussion about the hall."), false),
+            ("Garden", "LINES:\n- we will dig up the whole garden\nSUMMARY: The garden will be dug up.".to_string(), false),
+            ("Choir", format!("{shown}SUMMARY: The choir sings on"), true),
+        ] {
+            m.add_topic(title.to_string(), &raw, cut, &s, "");
+        }
+        m.set_overview("The meeting was about the sports carnival. It cost 900 dollars. Various things were discussed.", &s, "");
         let md = m.finish(templates::by_id(None), Some("# Jobs\n- ask Priya\n\n* bus"));
-        let none = "None found. Check the transcript if you expected some.";
         assert_eq!(
             md,
-            format!(
-                "## {DECISIONS_HEADING}\n{none}\n\n## {ACTIONS_HEADING}\n{none}\n\n## Key points\n\
-- **Sports carnival** — The carnival moved to Friday because the oval is being resurfaced. (please check: Friday) [00:10]\n\n\
-## {NOTES_HEADING}\n- Jobs\n- ask Priya\n- bus"
-            )
+            "## Overview\nThe meeting was about the sports carnival.\n\n\
+## Key points\n- **Sports carnival:** The carnival moved to Friday because the oval is being resurfaced. (please check: Friday)\n\
+- **Oval:** The team needs to resurface the oval.\n\n\
+## Decisions\nNone recorded.\n\n## Action items\nNone recorded.\n\n## Also discussed\n- Hello to all\n- Carnival oval\n- Hall\n- Garden\n- Choir\n\n\
+## From your notes\n- Jobs\n- ask Priya\n- bus"
         );
         assert_eq!(strip_check("It moved to Friday. (please check: Friday) [00:10]"), "It moved to Friday.");
         assert_eq!(strip_stamp("Room [Year 4]"), "Room [Year 4]");
         assert_eq!(strip_stamp("[inaudible: yes]"), "[inaudible: yes]");
         let (before, open, after) = split_for_rewrite(&md);
-        assert!(before.starts_with("## Decisions") && before.contains("## Action items"));
-        assert!(open.starts_with("## Key points") && open.ends_with("[00:10]"));
-        assert!(after.starts_with("## From your notes") && after.ends_with("- bus"));
-        let (before, open, after) = split_for_rewrite(&format!("## Key points\n- Bus\n\n## {OLD_TASKS_HEADING}\n- \"I'll do it\""));
-        assert!(before.is_empty() && open == "## Key points\n- Bus" && after.ends_with("I'll do it\""), "minutes from 0.8.0");
+        assert!(before.is_empty() && open.starts_with("## Overview") && open.ends_with("resurface the oval."));
+        assert!(after.starts_with("## Decisions") && after.ends_with("- bus"));
+        for old in OLD_FIXED {
+            let (before, open, after) = split_for_rewrite(&format!("## Key points\n- Bus\n\n## {old}\n- Do it"));
+            assert!(before.is_empty() && open == "## Key points\n- Bus" && after.ends_with("Do it"));
+            let (before, open, _) = split_for_rewrite(&format!("## {old}\n- Do it\n\n## Key points\n- Bus"));
+            assert!(before.ends_with("Do it") && open == "## Key points\n- Bus");
+        }
     }
 
     #[test]
-    fn prompt_says_what_kind_of_meeting_it_is() {
-        for t in templates::TEMPLATES {
-            let p = prompt("hello\n", t, false);
-            assert!(p.contains(t.focus) && p.contains("DECISION =") && p.contains("---\nhello\n---\n"));
-            assert_eq!(p.contains("Never write the name of a student") && p.contains("no student names"), !t.about_student);
+    fn the_topics_that_matter_are_picked() {
+        let all = || ["Bus", "Hall", "Fete", "Camp"].map(String::from).to_vec();
+        assert_eq!(pick(all(), "Here:
+1. Camp
+2. **Hall**
+3. Hall
+4. Pool", 3), (vec!["Bus".into(), "Hall".into(), "Camp".into()], vec!["Fete".into()]));
+        let council = ["Apologies", "Finance", "Fete"].map(String::from).to_vec();
+        assert_eq!(pick(council, "1. Apologies\n2. Finance", 2).1, vec!["Apologies".to_string()]);
+        assert_eq!(pick(all(), "", 9).1, Vec::<String>::new());
+        assert_eq!((main_topics(700, 1), main_topics(5200, 1), main_topics(5200, 3)), (5, 9, 3));
+    }
+
+    #[test]
+    fn titles_are_tidied() {
+        for (a, b) in [
+            ("### 1. Student progress/Highlights", "Student progress and highlights"),
+            ("**Topic: Camp**", "Camp"),
+            ("2. Next meeting date.", "Next meeting date"),
+            ("## Sport/PE:", "Sport and PE"),
+            ("### Budget/Facilities/Uniforms", "Budget, facilities and uniforms"),
+            ("### Year 5/6", "Year 5/6"),
+            ("###", ""),
+        ] {
+            assert_eq!(tidy_title(a), b);
         }
-        assert!(prompt("x", templates::by_id(None), true).contains("notes a teacher typed"));
+    }
+
+    #[test]
+    fn prompts_fit_the_kind_of_meeting() {
+        for t in templates::TEMPLATES {
+            let p = context_prompt("hello\n", t, false, (0, 1));
+            assert!(p.contains(t.focus) && p.contains("---\nhello\n---\n"));
+            assert!(p.contains(t.matters));
+        }
+        let staff = templates::by_id(None);
+        assert!(context_prompt("x", staff, true, (1, 3)).contains("part 2 of 3 of the notes a teacher typed"));
+        assert!(context_prompt("x", staff, false, (0, 1)).contains("at most 10,") && context_prompt("x", staff, false, (0, 9)).contains("at most 5,"));
     }
 }

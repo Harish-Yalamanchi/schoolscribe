@@ -213,14 +213,16 @@ fn extract_needed<R: Read>(reader: R, out_dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Downloads the 26 MB speaker model (for "who spoke") if it isn't there yet.
+/// Downloads the 101 MB speaker model (for "who spoke") if it isn't there yet, then removes the
+/// one used before 0.10.0.
 pub async fn download_speaker_model(
     app_data: &Path,
     on_progress: impl Fn(DownloadProgress) + Send + Sync,
 ) -> anyhow::Result<()> {
-    use crate::speakers::{SPEAKER_MODEL_BYTES, SPEAKER_MODEL_FILE, SPEAKER_MODEL_SHA256, SPEAKER_MODEL_URL};
+    use crate::speakers::{OLD_SPEAKER_MODEL_FILE, SPEAKER_MODEL_BYTES, SPEAKER_MODEL_FILE, SPEAKER_MODEL_SHA256, SPEAKER_MODEL_URL};
     let dir = models_dir(app_data);
     if non_empty_file(&dir.join(SPEAKER_MODEL_FILE)) {
+        let _ = std::fs::remove_file(dir.join(OLD_SPEAKER_MODEL_FILE));
         return Ok(());
     }
     tokio::fs::create_dir_all(&dir).await?;
@@ -243,6 +245,7 @@ pub async fn download_speaker_model(
     tokio::task::spawn_blocking(move || verify_hashes(&check, &[(SPEAKER_MODEL_FILE, SPEAKER_MODEL_SHA256)]))
         .await
         .map_err(|e| anyhow!("checking the speaker model failed: {e}"))??;
+    let _ = tokio::fs::remove_file(dir.join(OLD_SPEAKER_MODEL_FILE)).await;
     Ok(())
 }
 

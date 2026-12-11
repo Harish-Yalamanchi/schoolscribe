@@ -155,7 +155,7 @@ pub async fn update_install(app: AppHandle) -> Result<(), String> {
         // Hold the recording phase while installing so a recording can't start meanwhile, and
         // take the "summarising" flag so no summary can start either.
         let phase = state.phase.lock().unwrap();
-        if let Some(why) = install_blocker(*phase != Phase::Idle, state.summarizing.load(Ordering::SeqCst)) {
+        if let Some(why) = install_blocker(*phase != Phase::Idle, state.summarizing.load(Ordering::SeqCst) || state.identifying.load(Ordering::SeqCst)) {
             return Err(why.into());
         }
         if state.summarizing.swap(true, Ordering::SeqCst) {

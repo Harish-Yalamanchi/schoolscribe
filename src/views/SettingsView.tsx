@@ -193,7 +193,7 @@ export function SettingsView() {
         <h2 className="text-lg font-semibold">About</h2>
         <p className="mt-2 text-sm text-muted">
           SchoolScribe{version ? ` ${version}` : ""} — private, on-device. Speech: NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0) via sherpa-onnx. Minutes:
-          Google Gemma 4 E2B (Apache 2.0) via llama.cpp. Speakers: WeSpeaker ResNet34 (CC-BY-4.0). The microphone is
+          Google Gemma 4 E4B (Apache 2.0) via llama.cpp. Speakers: WeSpeaker ResNet34 (CC-BY-4.0). The microphone is
           chosen automatically (virtual devices are skipped); you can change it on the Record screen.
         </p>
         <p className="mt-2 text-xs text-muted">

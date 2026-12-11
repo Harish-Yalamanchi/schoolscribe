@@ -139,7 +139,7 @@ export function SpeakersPanel({
       </div>
       {speakers.length === 0 ? (
         <p className="text-sm text-muted">
-          Find out who said what: SchoolScribe tells the voices apart on this laptop (takes a few seconds), then suggests names people said, like "Hi, I'm Priya", for you to confirm.
+          Find out who said what: SchoolScribe tells the voices apart on this laptop (about a minute, and by itself after each recording), then suggests names people said, like "Hi, I'm Priya", for you to confirm.
         </p>
       ) : (
         <ul className="flex flex-wrap gap-2">
@@ -214,7 +214,7 @@ export function SpeakersPanel({
       )}
       {hasUnsplitOthers && speakers.length > 0 && !busy && (
         <p className="mt-3 text-xs text-muted">
-          Tip: "Identify speakers" splits the other voices into Speaker 1, 2… Identifying again resets those names.
+          Tip: "Identify speakers" splits the voices into Speaker 1, 2… Identifying again resets those names.
         </p>
       )}
     </Card>

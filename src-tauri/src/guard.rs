@@ -133,9 +133,10 @@ impl Drop for BackgroundPriority {
     }
 }
 
-/// Free RAM needed before loading the summary model (the 3 GB file is memory-mapped, so Windows
-/// can page parts of it; this leaves room for the context and the rest of the laptop).
-pub const MIN_FREE_RAM_FOR_SUMMARY: u64 = 3 * 1024 * 1024 * 1024;
+/// Free RAM needed before loading the summary model. The 5 GB file is memory-mapped, so Windows can page
+/// parts of it; measured on 9 Dec 2026, the model's own memory peaked at 3.1 GB and the laptop then slowed
+/// down. Below this the summary would take far longer and the laptop would stall.
+pub const MIN_FREE_RAM_FOR_SUMMARY: u64 = 3_500_000_000;
 
 pub const MIN_FREE_TO_START: u64 = 500 * 1024 * 1024;
 pub const LOW_DISK_WARNING: u64 = 200 * 1024 * 1024;

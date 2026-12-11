@@ -151,6 +151,8 @@ pub fn run() {
             let store = sa_store::Store::open(&app_data.join("summaryai.db"))?;
             let user_settings = settings::load(&app_data);
             log::info!("SchoolScribe {} starting; data in {}", env!("CARGO_PKG_VERSION"), app_data.display());
+            // An earlier version's model, left behind if the app closed right after the new one arrived.
+            sa_summary::download::remove_old_model(&app_data);
             app.manage(AppState {
                 store: Arc::new(store),
                 app_data,
@@ -161,6 +163,7 @@ pub fn run() {
                 session: Mutex::new(None),
                 downloading: AtomicBool::new(false),
                 summarizing: AtomicBool::new(false),
+                identifying: AtomicBool::new(false),
                 cancel_summary: Arc::new(AtomicBool::new(false)),
                 summary_model_downloading: AtomicBool::new(false),
                 cancel_summary_download: AtomicBool::new(false),
@@ -216,6 +219,8 @@ pub fn run() {
             commands::rewrite_email,
             commands::save_summary_text,
             commands::rewrite_summary,
+            commands::translate_summary,
+            commands::summary_languages,
             commands::fix_name,
             commands::export_meeting,
             commands::meeting_text,

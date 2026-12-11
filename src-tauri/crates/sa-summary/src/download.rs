@@ -1,8 +1,8 @@
 //! Downloads the summary models.
 //!
-//! - Gemma 4 E2B (default writing model) comes from the owner's GitHub release.
-//!   GitHub release assets are limited to 2 GiB, so the 3.1 GB GGUF is stored as two parts that are
-//!   appended in order.
+//! - Gemma 4 E4B (the writing model) comes from SchoolScribe's own GitHub release `models-v2`, in three
+//!   parts appended in order (GitHub release assets are limited to 2 GiB). They are unsloth's GGUF, unchanged
+//!   (unsloth/gemma-4-E4B-it-GGUF at revision bfc15c38), so schools only need to reach GitHub.
 //!
 //! Everything goes into `<file>.installing`; only after the total size and the SHA-256 match is it
 //! renamed to the real name, so a half-finished file never looks installed. A dropped connection
@@ -18,7 +18,7 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 
-use crate::MODEL_FILE;
+use crate::{MODEL_FILE, OLD_E2B_FILE};
 
 pub const BASE_URL: &str = "https://github.com/Harish-Yalamanchi/CJC_Meeting/releases/download/models-v1";
 const ATTEMPTS: u32 = 4;
@@ -35,12 +35,15 @@ pub struct ModelSpec {
     pub label: &'static str,
 }
 
+/// Gemma 4 E4B (Apache 2.0) with its licence and a notice, never changed once published.
+const GEMMA_URL: &str = "https://github.com/Harish-Yalamanchi/CJC_Meeting/releases/download/models-v2";
+
 pub const GEMMA: ModelSpec = ModelSpec {
     file: MODEL_FILE,
-    base_url: BASE_URL,
-    parts: &[(".part1", 1_600_000_000), (".part2", 1_506_738_272)],
-    total: 3_106_738_272,
-    sha256: "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
+    base_url: GEMMA_URL,
+    parts: &[(".part1", 1_700_000_000), (".part2", 1_700_000_000), (".part3", 1_577_171_584)],
+    total: 4_977_171_584,
+    sha256: "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87",
     label: "summary model",
 };
 
@@ -82,13 +85,26 @@ fn resume_point(parts: &[(&str, u64)], len: u64) -> Option<(usize, u64)> {
     None // all parts complete
 }
 
-/// Downloads Gemma 4 E2B (unchanged entry point).
+/// Downloads Gemma 4 E4B, then deletes the older E2B model if it is there.
 pub async fn download_model(
     app_data: &Path,
     cancel: &AtomicBool,
     on_progress: impl Fn(DownloadProgress) + Send + Sync,
 ) -> anyhow::Result<()> {
-    download(app_data, &GEMMA, cancel, on_progress).await
+    download(app_data, &GEMMA, cancel, on_progress).await?;
+    remove_old_model(app_data);
+    Ok(())
+}
+
+/// Frees the space of the 3.1 GB model earlier versions used, once the new one is installed.
+pub fn remove_old_model(app_data: &Path) {
+    let old = app_data.join("models").join("summary").join(OLD_E2B_FILE);
+    if crate::model_path(app_data).is_file() && old.is_file() {
+        match std::fs::remove_file(&old) {
+            Ok(()) => log::info!("removed the old summary model {OLD_E2B_FILE}"),
+            Err(e) => log::warn!("could not remove the old summary model: {e}"),
+        }
+    }
 }
 
 /// Downloads one model described by `spec` (no-op if it is already installed).
@@ -226,12 +242,15 @@ mod tests {
 
     #[test]
     fn resume_points() {
-        let parts = GEMMA.parts;
+        let parts: &[(&str, u64)] = &[(".part1", 1_600_000_000), (".part2", 1_506_738_272)];
         assert_eq!(resume_point(parts, 0), Some((0, 0)));
         assert_eq!(resume_point(parts, 1_599_999_999), Some((0, 1_599_999_999)));
         assert_eq!(resume_point(parts, 1_600_000_000), Some((1, 0)));
         assert_eq!(resume_point(parts, 1_600_000_010), Some((1, 10)));
-        assert_eq!(resume_point(parts, GEMMA.total), None);
+        assert_eq!(resume_point(parts, 3_106_738_272), None);
+        assert_eq!(resume_point(GEMMA.parts, GEMMA.total - 1), Some((2, 1_577_171_583)));
+        assert!(GEMMA.parts.iter().all(|p| p.1 < 2 << 30), "GitHub limits release files to 2 GiB");
+        assert_eq!(GEMMA.parts.iter().map(|p| p.1).sum::<u64>(), GEMMA.total);
         // Single-file model.
         let single: &[(&str, u64)] = &[("", 100)];
         assert_eq!(resume_point(single, 5), Some((0, 5)));

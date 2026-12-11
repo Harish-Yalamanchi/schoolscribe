@@ -17,7 +17,7 @@ import {
   Users,
   VolumeX,
 } from "lucide-react";
-import { api, RETENTION_DAYS, type AskSource, type Meeting, type SegmentRow } from "../api";
+import { api, events, RETENTION_DAYS, type AskSource, type Meeting, type SegmentRow } from "../api";
 import { AskPanel } from "../components/AskPanel";
 import { NotesCard } from "../components/NotesCard";
 import { EmailCard } from "../components/EmailCard";
@@ -72,6 +72,22 @@ export function MeetingDetailView({
       .catch((e) => alive && setLoadError(errorMessage(e, "Couldn't open this meeting.")));
     return () => {
       alive = false;
+    };
+  }, [id]);
+
+  // Speakers are told apart by themselves after a recording: show the names when they arrive.
+  useEffect(() => {
+    let alive = true;
+    const off = events.onSpeakersUpdated((meetingId) => {
+      if (meetingId !== id) return;
+      api
+        .getMeeting(id)
+        .then((r) => alive && setSegments(r.segments))
+        .catch(() => {});
+    });
+    return () => {
+      alive = false;
+      void off.then((f) => f());
     };
   }, [id]);
 
@@ -317,6 +333,7 @@ export function MeetingDetailView({
                 hasTranscript={segments.length > 0 || notes.trim() !== ""}
                 onSummary={setSummary}
                 onTime={segments.length > 0 ? (ms) => jumpToTime(ms) : undefined}
+                onNameSpeakers={segments.some((s) => !s.speaker || s.speaker === "Others" || /^Speaker \d+$/.test(s.speaker)) ? () => setTab("transcript") : undefined}
                 edited={writtenBy === "Edited by you"}
                 autoStart={autoSummarize && !summary && (segments.length > 0 || notes.trim() !== "")}
               />

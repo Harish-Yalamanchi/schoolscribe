@@ -2,7 +2,7 @@
 //!
 //! Privacy rule: the model only ever sees the points the teacher ticked (or, for the edit tools,
 //! the current draft) — never the transcript. Greeting and sign-off are added here in code, not by
-//! the model. Prompts are short and explicit for a 2B model (Gemma 4 E2B).
+//! the model. Prompts are short and explicit for a small model (Gemma 4 E4B).
 
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +48,8 @@ pub fn points(markdown: &str) -> Vec<Point> {
         }
         let text = crate::sections::strip_stamp(strip_list_marker(line));
         let text = clean_inline(text);
-        if text.is_empty() || is_nothing(&text) {
+        // Topic names under "Also discussed" aren't facts to write about.
+        if text.is_empty() || is_nothing(&text) || crate::languages::english_heading(&section) == crate::sections::ALSO_HEADING {
             continue;
         }
         out.push(Point { id: out.len(), section: section.clone(), text });
@@ -79,7 +80,7 @@ fn clean_inline(s: &str) -> String {
 
 fn is_nothing(t: &str) -> bool {
     let t = t.trim_end_matches('.').to_lowercase();
-    matches!(t.as_str(), "not discussed" | "none" | "n/a" | "nothing to report")
+    matches!(t.as_str(), "not discussed" | "none" | "none recorded" | "n/a" | "nothing to report")
         || t.starts_with("none found. check the transcript")
         || t.starts_with("no clear topics were found")
         || t.starts_with("no other points were found")

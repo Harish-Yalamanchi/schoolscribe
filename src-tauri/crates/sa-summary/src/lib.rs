@@ -1,8 +1,8 @@
-//! SchoolScribe local meeting summaries: llama.cpp (via llama-cpp-2) running Gemma 4 E2B on the CPU.
+//! SchoolScribe local meeting summaries: llama.cpp (via llama-cpp-2) running Gemma 4 E4B on the CPU.
 //!
 //! Light on the laptop: the model is loaded only for a summary and dropped afterwards (the caller
-//! owns `Summarizer`), thread count is capped by the caller, and meetings are read in short
-//! parts (see `sections`) so the context (and its memory) stays small.
+//! owns `Summarizer`), thread count is capped by the caller, and long meetings are read in
+//! blocks (see `sections`) so the context (and its memory) stays small.
 
 pub mod ask;
 pub mod prepare;
@@ -11,6 +11,7 @@ mod meter;
 pub mod evidence;
 pub mod download;
 pub mod email;
+pub mod languages;
 pub mod sections;
 pub mod templates;
 
@@ -28,12 +29,16 @@ use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use serde::Serialize;
 
-pub const MODEL_FILE: &str = "gemma-4-E2B-it-Q4_K_M.gguf";
+pub const MODEL_FILE: &str = "gemma-4-E4B-it-Q4_K_M.gguf";
+/// The smaller model of 0.10 and earlier. Deleted once the new one is in place.
+pub const OLD_E2B_FILE: &str = "gemma-4-E2B-it-Q4_K_M.gguf";
 /// The largest context any job may use. Each job gets only what it needs (prompt + answer, rounded
 /// up to `CTX_STEP`), because llama.cpp reserves memory for the whole window: minutes and
 /// emails stay light; only long Ask questions and rewrites use more.
 const N_CTX_MAX: usize = 16_384;
 const CTX_STEP: usize = 1024;
+/// The error text of every job stopped with Cancel (the app shows it as "stopped", not as a failure).
+pub const CANCELLED: &str = "Stopped. Nothing was changed.";
 const N_BATCH: usize = 256; // smaller batches = smaller compute buffers (less RAM)
 /// Low temperature for minutes: steadier, closer to the transcript.
 const MINUTES_TEMPERATURE: f32 = 0.1;
@@ -49,8 +54,8 @@ pub fn model_path(app_data: &Path) -> PathBuf {
     app_data.join("models").join("summary").join(MODEL_FILE)
 }
 
-/// Shown to people: "Written by Gemma 4 E2B".
-pub const MODEL_DISPLAY: &str = "Gemma 4 E2B";
+/// Shown to people: "Written by Gemma 4 E4B".
+pub const MODEL_DISPLAY: &str = "Gemma 4 E4B";
 
 /// On exported minutes nobody has edited yet (the app shows its own version of this line).
 pub const DRAFT_NOTICE: &str = "Draft written by AI. It can make mistakes: check it against the transcript before you share it.";
@@ -64,6 +69,7 @@ pub fn written_by(stored: &str) -> String {
         "edited" => "Edited by you".to_string(),
         f if f == MODEL_FILE => format!("Written by {MODEL_DISPLAY}"),
         f if f == OLD_QWEN_FILE => "Written by Qwen3.5 4B".to_string(),
+        f if f == OLD_E2B_FILE => "Written by Gemma 4 E2B".to_string(),
         other => format!("Written by {other}"),
     }
 }
@@ -123,11 +129,21 @@ struct Stats {
 
 impl Summarizer {
     pub fn load(model_path: &Path, threads: i32) -> anyhow::Result<Self> {
+        Self::load_unless_cancelled(model_path, threads, Default::default())
+    }
+
+    /// Loads the model, stopping as soon as `cancel` is set (loading 5 GB takes a while).
+    pub fn load_unless_cancelled(model_path: &Path, threads: i32, cancel: std::sync::Arc<AtomicBool>) -> anyhow::Result<Self> {
         if !model_path.is_file() {
             bail!("The summary model isn't installed ({}).", model_path.display());
         }
-        let model = LlamaModel::load_from_file(backend()?, model_path, &LlamaModelParams::default())
-            .context("The summary model file is missing or damaged")?;
+        let stop = std::sync::Arc::clone(&cancel);
+        let params = LlamaModelParams::default().with_progress_callback(move |_| !stop.load(Ordering::Relaxed));
+        let loaded = LlamaModel::load_from_file(backend()?, model_path, &params);
+        if cancel.load(Ordering::Relaxed) {
+            bail!("{CANCELLED}");
+        }
+        let model = loaded.context("The summary model file is missing or damaged")?;
         Ok(Self { model, threads: threads.clamp(1, 4), stats: Default::default(), speed_hint: Default::default() })
     }
 
@@ -180,9 +196,8 @@ impl Summarizer {
         // Names the minutes may use even if this part of the meeting doesn't say them.
         let speakers: std::collections::BTreeSet<&str> = lines.iter().filter_map(|l| l.speaker).collect();
         let known = [title, notes.unwrap_or("")].into_iter().chain(speakers).collect::<Vec<_>>().join(" . ");
-        let total: usize = source.iter().map(|l| count(&l.text) + 1).sum();
-        let parts = sections::split(&source, sections::part_tokens(total), &count);
-        let texts: Vec<String> = parts.iter().map(|r| sections::text_of(&source[r.clone()])).collect();
+        let blocks = sections::split(&source, sections::BLOCK_TOKENS, &count);
+        let texts: Vec<String> = blocks.iter().map(|r| sections::text_of(&source[r.clone()])).collect();
         let sizes: Vec<usize> = texts.iter().map(|t| count(t)).collect();
         {
             // Characters per token of this transcript, for later estimates.
@@ -190,35 +205,108 @@ impl Summarizer {
             s.chars += texts.iter().map(String::len).sum::<usize>();
             s.char_tokens += sizes.iter().sum::<usize>();
         }
+        // A meeting that fits in one read: notes on each part, then the minutes from the notes, then the jobs once more.
+        let total: usize = sizes.iter().sum();
+        if total <= sections::brief::MAX_TOKENS {
+            use sections::brief;
+            // A short meeting is read whole; notes help only when there are several parts.
+            let parts = sections::split(&source, brief::PART_TOKENS, &count);
+            let parts = if notes_only || parts.len() < 2 { Vec::new() } else { parts };
+            let mut passes: Vec<meter::Pass> = (0..parts.len())
+                .map(|i| meter::Pass { read: if i == 0 { total + 400 } else { 30 }, write: brief::NOTES_TYPICAL })
+                .collect();
+            passes.push(meter::Pass { read: if parts.is_empty() { total + brief::PROMPT_TOKENS } else { brief::PROMPT_TOKENS }, write: brief::typical_new(total) });
+            passes.push(meter::Pass { read: 250, write: brief::ACTIONS_MAX_NEW / 2 });
+            passes.push(meter::Pass { read: 150, write: brief::DECISIONS_MAX_NEW / 3 });
+            let mut meter = meter::Meter::new(self.hint(), passes);
+            let room = total + 400 + parts.len() * (40 + brief::NOTES_MAX_NEW) + brief::PROMPT_TOKENS + brief::MAX_NEW + brief::ACTIONS_MAX_NEW + 200 + brief::DECISIONS_MAX_NEW;
+            let mut chat = self.chat(room)?;
+            let mut say = |pass: usize, prompt: &str, max_new: usize| {
+                chat.say(prompt, max_new, MINUTES_TEMPERATURE, cancel, &mut |r, w| {
+                    let stage = if pass == 0 && w == 0 { "reading" } else { "grouping" };
+                    on_progress(Progress { part: 1, parts: 1, ..Progress::new(stage, meter.at(pass, r, w), 1000) });
+                })
+            };
+            let mut taken = Vec::new();
+            for k in 0..parts.len() {
+                let ask = if k == 0 { brief::notes_first(&brief::with_parts(&source, &parts), tpl, parts.len()) } else { brief::notes_next(k + 1) };
+                taken.push(say(k, &ask, brief::NOTES_MAX_NEW)?.0);
+            }
+            let n = parts.len();
+            let (raw, cut) = if n == 0 {
+                say(0, &brief::prompt(tpl, Some((&sections::text_of(&source), notes_only)), 1), brief::MAX_NEW)?
+            } else {
+                say(n, &brief::prompt(tpl, None, n), brief::MAX_NEW)?
+            };
+            let (jobs, jobs_cut) = say(n + 1, &brief::actions_prompt(), brief::ACTIONS_MAX_NEW)?;
+            let (decided, _) = say(n + 2, &brief::decisions_prompt(), brief::DECISIONS_MAX_NEW)?;
+            #[cfg(test)]
+            if std::env::var("SA_SHOW_RAW").is_ok() {
+                println!("NOTES {}\nRAW {raw}\nRAW {jobs}\nRAW {decided}", taken.join("\n"));
+            }
+            let minutes = sections::Minutes::from_brief(&raw, cut, &jobs, jobs_cut, &decided, &source, &known, tpl);
+            on_progress(Progress::new("writing", 1000, 1000));
+            return Ok(minutes.finish(tpl, notes));
+        }
+        let n = blocks.len();
         let mut passes: Vec<meter::Pass> =
-            sizes.iter().map(|&n| meter::Pass { read: n + sections::PART_OVERHEAD, write: sections::PART_TYPICAL_NEW }).collect();
-        let grouped = estimate::typical_points(parts.len()) * sections::FACT_TOKENS;
-        passes.push(meter::Pass { read: grouped + sections::GROUP_OVERHEAD, write: grouped });
+            sizes
+            .iter()
+            .map(|&t| (t, sections::main_topics(t, n)))
+            .map(|(t, topics)| meter::Pass { read: t + sections::questions_tokens(topics), write: sections::typical_new(topics) })
+            .collect();
+        if n > 1 {
+            passes.push(meter::Pass { read: sections::JOIN_READ, write: sections::JOIN_WRITE });
+        }
         let mut meter = meter::Meter::new(self.hint(), passes);
         let mut minutes = sections::Minutes::default();
-        let total = parts.len() as u32;
-        for (i, (range, text)) in parts.into_iter().zip(&texts).enumerate() {
-            let mut step = |r: usize, w: usize| {
-                on_progress(Progress { part: i as u32 + 1, parts: total, ..Progress::new("reading", meter.at(i, r, w), 1000) });
+        for (i, (range, text)) in blocks.into_iter().zip(&texts).enumerate() {
+            let lines = &source[range];
+            let most = sections::main_topics(sizes[i], n);
+            let mut chat = self.chat(sizes[i] + sections::questions_tokens(most) + sections::answers_max_new(most))?;
+            let (mut read, mut written) = (0, 0);
+            let mut ask = |prompt: &str, max_new: usize| -> anyhow::Result<(String, bool)> {
+                let (mut r, mut w) = (0, 0);
+                let out = chat.say(prompt, max_new, MINUTES_TEMPERATURE, cancel, &mut |a, b| {
+                    (r, w) = (a, b);
+                    let stage = if written + b == 0 { "reading" } else { "grouping" };
+                    on_progress(Progress { part: i as u32 + 1, parts: n as u32, ..Progress::new(stage, meter.at(i, read + a, written + b), 1000) });
+                })?;
+                read += r;
+                written += w;
+                #[cfg(test)]
+                if std::env::var("SA_SHOW_RAW").is_ok() {
+                    println!("RAW {}", out.0);
+                }
+                Ok(out)
             };
-            step(0, 0);
-            let prompt = sections::prompt(text, tpl, notes_only);
-            let (raw, cut) = self.generate_full(&prompt, sections::PART_MAX_NEW, MINUTES_TEMPERATURE, cancel, &mut step)?;
-            minutes.add(&raw, cut, &source[range], &known);
+            let (listed, _) = ask(&sections::context_prompt(text, tpl, notes_only, (i, n)), sections::CONTEXT_MAX_NEW)?;
+            let listed = sections::listed_topics(&listed);
+            let picked = if listed.len() > most { ask(&sections::pick_prompt(most), sections::PICK_MAX_NEW)?.0 } else { String::new() };
+            let (main, others) = sections::pick(listed, &picked, most);
+            for (k, topic) in main.into_iter().enumerate() {
+                let (raw, cut) = ask(&sections::topic_prompt(&topic, k == 0), sections::TOPIC_MAX_NEW)?;
+                minutes.add_topic(topic, &raw, cut, lines, &known);
+            }
+            for topic in others {
+                minutes.name(topic, lines, &known);
+            }
+            for kind in sections::LISTS {
+                let (raw, cut) = ask(&sections::list_prompt(kind, n), sections::LIST_MAX_NEW)?;
+                minutes.add_list(kind, &raw, cut, lines, &known, n);
+            }
+            if n == 1 {
+                minutes.set_overview(&ask(sections::OVERVIEW_PROMPT, sections::OVERVIEW_MAX_NEW)?.0, lines, &known);
+            }
         }
-        on_progress(Progress::new("grouping", meter.at(total as usize, 0, 0), 1000));
-        for prompt in minutes.misheard_prompts() {
-            let (raw, _) = self.generate_full(&prompt, sections::MISHEARD_MAX_NEW, MINUTES_TEMPERATURE, cancel, &mut |_, _| {})?;
-            minutes.mark_misheard(&raw);
+        if let Some(prompt) = minutes.overview_prompt().filter(|_| n > 1) {
+            let (raw, _) = self.generate_full(&prompt, sections::OVERVIEW_MAX_NEW, MINUTES_TEMPERATURE, cancel, &mut |r, w| {
+                on_progress(Progress::new("grouping", meter.at(n, r, w), 1000));
+            })?;
+            minutes.set_overview(&raw, &source, &known);
         }
-        // Very long meetings are grouped in batches; the bar holds still for any after the first.
-        for (i, prompt) in minutes.group_prompts().into_iter().enumerate() {
-            let mut step = |r: usize, w: usize| on_progress(Progress::new("grouping", meter.at(total as usize + i, r, w), 1000));
-            step(0, 0);
-            let max_new = count(&prompt) * 3 / 2;
-            let (raw, cut) = self.generate_full(&prompt, max_new, MINUTES_TEMPERATURE, cancel, &mut step)?;
-            minutes.group(i, &raw, cut);
-        }
+        minutes.add_carried_motions(&source);
+        minutes.ask_about_numbers(&source);
         on_progress(Progress::new("writing", 1000, 1000));
         Ok(minutes.finish(tpl, notes))
     }
@@ -290,9 +378,7 @@ impl Summarizer {
     }
 
     /// The text, and whether generation stopped because it reached `max_new` tokens (cut short)
-    /// rather than at the model's own end of turn.
-    /// `on_step(read, written)`: called after each batch of the prompt is read and every
-    /// `PROGRESS_EVERY` written tokens.
+    /// rather than at the model's own end of turn. `on_step`: see `Chat::say`.
     fn generate_full(
         &self,
         user_text: &str,
@@ -301,41 +387,73 @@ impl Summarizer {
         cancel: &AtomicBool,
         on_step: &mut dyn FnMut(usize, usize),
     ) -> anyhow::Result<(String, bool)> {
-        let prompt = self.format_prompt(user_text)?;
-        let vocab = self.model.vocab();
-        // The template usually starts with <bos>; only add it ourselves if it doesn't.
-        let add_bos = !prompt.starts_with("<bos>");
-        let tokens = vocab.tokenize(prompt.as_bytes(), add_bos, true);
-        let Some(n_ctx) = ctx_size(tokens.len(), max_new) else {
-            bail!("This part of the transcript is too long for the summary model ({} tokens).", tokens.len());
-        };
-        let started = std::time::Instant::now();
+        self.chat(self.count_tokens(user_text) + CHAT_TURN_TOKENS + max_new)?.say(user_text, max_new, temperature, cancel, on_step)
+    }
 
+    /// A conversation with room for `tokens` in all (messages and answers). The model keeps what it has
+    /// read, so several questions about one transcript cost only one reading.
+    fn chat(&self, tokens: usize) -> anyhow::Result<Chat<'_>> {
+        let Some(n_ctx) = ctx_size(tokens, 0) else {
+            bail!("This part of the transcript is too long for the summary model ({tokens} tokens).");
+        };
         let params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(n_ctx as u32))
             .with_n_batch(N_BATCH as u32)
             .with_n_ubatch(128)
             .with_n_threads(self.threads)
             .with_n_threads_batch(self.threads);
-        let mut ctx = self
-            .model
-            .new_context(backend()?, params)
-            .context("Not enough memory to run the summary model")?;
+        let ctx = self.model.new_context(backend()?, params).context("Not enough memory to run the summary model")?;
+        Ok(Chat { owner: self, ctx, n_ctx, pos: 0 })
+    }
+}
 
+/// The turn markers around one message.
+const CHAT_TURN_TOKENS: usize = 16;
+
+struct Chat<'a> {
+    owner: &'a Summarizer,
+    ctx: llama_cpp_2::context::LlamaContext<'a>,
+    n_ctx: usize,
+    /// Tokens read and written so far.
+    pos: usize,
+}
+
+impl Chat<'_> {
+    /// Sends a message and returns the answer, and whether it was cut short at `max_new` tokens.
+    /// `on_step(read, written)`: called after each batch of the message is read and every
+    /// `PROGRESS_EVERY` written tokens.
+    fn say(
+        &mut self,
+        user_text: &str,
+        max_new: usize,
+        temperature: f32,
+        cancel: &AtomicBool,
+        on_step: &mut dyn FnMut(usize, usize),
+    ) -> anyhow::Result<(String, bool)> {
+        let vocab = self.owner.model.vocab();
+        let prompt = if self.pos == 0 { self.owner.format_prompt(user_text)? } else { gemma4_next_turn(user_text) };
+        // The template usually starts with <bos>; only add it ourselves if it doesn't.
+        let add_bos = self.pos == 0 && !prompt.starts_with("<bos>");
+        let tokens = vocab.tokenize(prompt.as_bytes(), add_bos, true);
+        if self.pos + tokens.len() + max_new > self.n_ctx {
+            bail!("This part of the transcript is too long for the summary model ({} tokens).", self.pos + tokens.len());
+        }
+        let started = std::time::Instant::now();
         let mut batch = LlamaBatch::new(N_BATCH, 1);
         let last = tokens.len() - 1;
         for (c, chunk) in tokens.chunks(N_BATCH).enumerate() {
             batch.clear();
             for (j, &t) in chunk.iter().enumerate() {
-                let pos = c * N_BATCH + j;
-                batch.add(t, pos as i32, &[0], pos == last)?;
+                let i = c * N_BATCH + j;
+                batch.add(t, (self.pos + i) as i32, &[0], i == last)?;
             }
-            ctx.decode(&mut batch).context("The summary model failed while reading")?;
+            self.ctx.decode(&mut batch).context("The summary model failed while reading")?;
             if cancel.load(Ordering::Relaxed) {
-                bail!("Summary cancelled.");
+                bail!("{CANCELLED}");
             }
             on_step((c * N_BATCH + chunk.len()).min(tokens.len()), 0);
         }
+        self.pos += tokens.len();
 
         let read_secs = started.elapsed().as_secs_f64();
         let writing = std::time::Instant::now();
@@ -346,14 +464,13 @@ impl Summarizer {
             LlamaSampler::dist(42),
         ]);
         let mut out = Vec::new();
-        let mut pos = tokens.len() as i32;
         let mut logits_idx = batch.n_tokens() - 1;
         let mut hit_limit = true;
         for _ in 0..max_new {
             if cancel.load(Ordering::Relaxed) {
-                bail!("Summary cancelled.");
+                bail!("{CANCELLED}");
             }
-            let tok = sampler.sample(&ctx, logits_idx);
+            let tok = sampler.sample(&self.ctx, logits_idx);
             if vocab.is_eog(tok) {
                 hit_limit = false;
                 break;
@@ -363,13 +480,13 @@ impl Summarizer {
                 on_step(tokens.len(), out.len());
             }
             batch.clear();
-            batch.add(tok, pos, &[0], true)?;
-            ctx.decode(&mut batch).context("The summary model failed while writing")?;
-            pos += 1;
+            batch.add(tok, self.pos as i32, &[0], true)?;
+            self.ctx.decode(&mut batch).context("The summary model failed while writing")?;
+            self.pos += 1;
             logits_idx = 0;
         }
         {
-            let mut s = self.stats.lock().unwrap();
+            let mut s = self.owner.stats.lock().unwrap();
             s.read_tokens += tokens.len();
             s.read_secs += read_secs;
             s.write_tokens += out.len();
@@ -378,6 +495,11 @@ impl Summarizer {
         let text = String::from_utf8_lossy(&vocab.detokenize(&out, true, false)).into_owned();
         Ok((clean_output(&text), hit_limit))
     }
+}
+
+/// Ends the model's last answer and starts the next question.
+fn gemma4_next_turn(user_text: &str) -> String {
+    format!("<turn|>\n<|turn>user\n{user_text}<turn|>\n<|turn>model\n")
 }
 
 fn gemma4_prompt(user_text: &str) -> String {
@@ -401,7 +523,8 @@ mod tests {
 
     #[test]
     fn written_by_labels() {
-        assert_eq!(written_by(MODEL_FILE), "Written by Gemma 4 E2B");
+        assert_eq!(written_by(MODEL_FILE), "Written by Gemma 4 E4B");
+        assert_eq!(written_by(OLD_E2B_FILE), "Written by Gemma 4 E2B");
         assert_eq!(written_by(OLD_QWEN_FILE), "Written by Qwen3.5 4B");
         assert_eq!(written_by("edited"), "Edited by you");
     }
@@ -413,8 +536,8 @@ mod tests {
         assert_eq!(ctx_size(5000, 1400), Some(7168));
         assert_eq!(ctx_size(12_000, 1400), Some(14_336));
         assert_eq!(ctx_size(16_000, 1400), None);
-        // Each part of a meeting keeps a small context.
-        assert!(ctx_size(sections::part_tokens(100_000) + 600, sections::PART_MAX_NEW).unwrap() <= 2048);
+        // However long the meeting, its minutes stay well under that.
+        assert!(ctx_size(sections::BLOCK_TOKENS + sections::questions_tokens(9), sections::answers_max_new(9)).unwrap() <= 12_288);
     }
 
     #[test]
@@ -483,6 +606,25 @@ plain"), vec![(Some(65_000), Some("You"), "hi"), (None, None, "plain")]);
         }
     }
 
+    /// Needs the model: SA_SUMMARY_MODEL=<path to gguf>, SA_MINUTES=<minutes .md>, SA_LANGS=fr,it. Prints each
+    /// translation and whether it kept the layout.
+    #[test]
+    #[ignore]
+    fn integration_translate() {
+        let model = std::env::var("SA_SUMMARY_MODEL").expect("SA_SUMMARY_MODEL");
+        let md = std::fs::read_to_string(std::env::var("SA_MINUTES").expect("SA_MINUTES")).unwrap();
+        let s = Summarizer::load(Path::new(&model), 4).unwrap();
+        let (minutes, notes) = languages::split_notes(&md);
+        for lang in std::env::var("SA_LANGS").unwrap_or_else(|_| "fr".into()).split(',') {
+            let t = std::time::Instant::now();
+            let raw = s.write(&languages::translate_prompt(lang, &minutes).unwrap(), 4000, 0.2, &AtomicBool::new(false)).unwrap();
+            match languages::finish_translation(lang, &minutes, &notes, &raw) {
+                Some(out) => println!("--- {lang} {:.0}s kept layout\n{out}", t.elapsed().as_secs_f32()),
+                None => println!("--- {lang} {:.0}s LAYOUT LOST\n{raw}", t.elapsed().as_secs_f32()),
+            }
+        }
+    }
+
     /// Needs the model: SA_SUMMARY_MODEL=<path to gguf>. Asks two questions about a small meeting:
     /// one answerable (must cite a real source) and one not (must say it couldn't find it).
     #[test]
@@ -514,6 +656,38 @@ plain"), vec![(Some(65_000), Some("You"), "hi"), (None, None, "plain")]);
         }
     }
 
+    /// Cancel stops loading and writing quickly. SA_SUMMARY_MODEL=model.gguf SA_MINUTES=transcript.txt
+    #[test]
+    #[ignore]
+    fn integration_cancel_is_quick() {
+        use std::sync::Arc;
+        let model = std::env::var("SA_SUMMARY_MODEL").expect("SA_SUMMARY_MODEL");
+        let cancel_after = |secs: u64| {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let c = Arc::clone(&cancel);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                c.store(true, Ordering::SeqCst);
+            });
+            cancel
+        };
+        // While loading.
+        let t = std::time::Instant::now();
+        let r = Summarizer::load_unless_cancelled(Path::new(&model), 4, cancel_after(1));
+        println!("cancel while loading: stopped after {:.1}s, cancelled: {}", t.elapsed().as_secs_f32(), r.as_ref().err().is_some_and(|e| e.to_string() == CANCELLED));
+        // While reading and writing.
+        let s = Summarizer::load(Path::new(&model), 4).unwrap();
+        let text = std::fs::read_to_string(std::env::var("SA_MINUTES").expect("SA_MINUTES")).unwrap();
+        let lines: Vec<prepare::Line> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| prepare::Line { start_ms: None, speaker: None, text: l }).collect();
+        for secs in [5, 40] {
+            let cancel = cancel_after(secs);
+            let t = std::time::Instant::now();
+            let r = s.summarize("Staff meeting", &lines, None, None, &cancel, &mut |_| {});
+            let late = t.elapsed().as_secs_f32() - secs as f32;
+            println!("cancel after {secs}s: stopped {late:.1}s later, cancelled: {}", r.err().is_some_and(|e| e.to_string() == CANCELLED));
+        }
+    }
+
     /// Prompt experiments: runs every *.prompt file in SA_PROMPTS and writes *.out next to it.
     #[test]
     #[ignore]
@@ -528,9 +702,17 @@ plain"), vec![(Some(65_000), Some("You"), "hi"), (None, None, "plain")]);
         files.sort();
         for f in files {
             let t = std::time::Instant::now();
-            let (out, cut) = s.generate_full(&std::fs::read_to_string(&f).unwrap(), max_new, 0.1, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
-            println!("{} {:.0}s cut={cut}", f.file_name().unwrap().to_string_lossy(), t.elapsed().as_secs_f32());
-            std::fs::write(f.with_extension("out"), out).unwrap();
+            // Several questions in one conversation are separated by a line "===".
+            let text = std::fs::read_to_string(&f).unwrap();
+            let turns: Vec<&str> = text.split("\n===\n").collect();
+            let mut chat = s.chat(s.count_tokens(&text) + turns.len() * (CHAT_TURN_TOKENS + max_new)).unwrap();
+            let mut out = Vec::new();
+            for q in turns {
+                let (a, cut) = chat.say(q, max_new, 0.1, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+                println!("{} {:.0}s cut={cut}", f.file_name().unwrap().to_string_lossy(), t.elapsed().as_secs_f32());
+                out.push(a);
+            }
+            std::fs::write(f.with_extension("out"), out.join("\n\n===\n\n")).unwrap();
         }
     }
 
