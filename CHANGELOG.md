@@ -2,7 +2,7 @@
 
 All notable changes to SchoolScribe. Versions follow [semantic versioning](https://semver.org/).
 
-## [0.10.0] — Unreleased
+## [0.10.0] — 2026-12-11
 
 ### Changed
 - **Minutes in the shape teachers asked for:** overview, key points, key dates, decisions, action items and open questions,
